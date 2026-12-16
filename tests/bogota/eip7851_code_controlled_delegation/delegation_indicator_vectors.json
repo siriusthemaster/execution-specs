@@ -1,0 +1,83 @@
+[
+  {
+    "name": "ef0100_23_bytes",
+    "description": "ECDSA-enabled delegation, as an EIP-7702 authorization writes it.",
+    "code": "0xef0100d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+    "codeHash": "0x21a1a75fa25b9e8f98d451b3821a8b8219936eac0cb9cf50857c1fe04e8ef1d2",
+    "delegate": "0xd1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+    "ecdsaDisabled": false,
+    "reachable": true
+  },
+  {
+    "name": "ef0101_23_bytes",
+    "description": "ECDSA-disabled delegation to the same delegate: other code and another code hash.",
+    "code": "0xef0101d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+    "codeHash": "0x95a64ef9497c32b40632368caac0aecfe6a52207d87d9a7ab16440e74eb7b9e7",
+    "delegate": "0xd1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+    "ecdsaDisabled": true,
+    "reachable": true
+  },
+  {
+    "name": "ef0101_23_bytes_other_delegate",
+    "description": "ECDSA-disabled delegation to a second delegate.",
+    "code": "0xef0101d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2",
+    "codeHash": "0xeaa6965b850d5b677e8daf204f4ad23882e700e325eecf0cb5e6f91d978f1afd",
+    "delegate": "0xd2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2",
+    "ecdsaDisabled": true,
+    "reachable": true
+  },
+  {
+    "name": "no_code",
+    "description": "Account without code.",
+    "code": "0x",
+    "codeHash": "0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470",
+    "delegate": null,
+    "ecdsaDisabled": false,
+    "reachable": true
+  },
+  {
+    "name": "contract_22_bytes",
+    "description": "Contract that pushes the delegate's address and runs SETSELFDELEGATE.",
+    "code": "0x73d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1a7",
+    "codeHash": "0x7d1ed48c257912fc8ba86ec8066105015f1e4a93ef5a6fec65f0341a3ee4bef4",
+    "delegate": null,
+    "ecdsaDisabled": false,
+    "reachable": true
+  },
+  {
+    "name": "ef0102_23_bytes",
+    "description": "Unknown last byte of the prefix.",
+    "code": "0xef0102d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+    "codeHash": "0x49e77595abd38f34c2c6145fff08e4ff39f1c01925d0d2c0d7780f19263fcc73",
+    "delegate": null,
+    "ecdsaDisabled": false,
+    "reachable": false
+  },
+  {
+    "name": "ef0101_22_bytes",
+    "description": "One byte too short.",
+    "code": "0xef0101d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1",
+    "codeHash": "0xe5143780eaf4913f774a7ed0f3662e234d0dc3b89812bb834e58639cb9dadf53",
+    "delegate": null,
+    "ecdsaDisabled": false,
+    "reachable": false
+  },
+  {
+    "name": "ef0101_24_bytes",
+    "description": "One byte too long.",
+    "code": "0xef0101d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d100",
+    "codeHash": "0x51ee39cb349c5ddf6e504a03df5fb5d1716cc8c5aaed233244d6e4bff2fa1abb",
+    "delegate": null,
+    "ecdsaDisabled": false,
+    "reachable": false
+  },
+  {
+    "name": "ef01_2_bytes",
+    "description": "The first two bytes of the prefix alone.",
+    "code": "0xef01",
+    "codeHash": "0xeadcdba66a79ab5dce91622d1d75c8cff5cff0b96944c3bf1072cd08ce018329",
+    "delegate": null,
+    "ecdsaDisabled": false,
+    "reachable": false
+  }
+]
