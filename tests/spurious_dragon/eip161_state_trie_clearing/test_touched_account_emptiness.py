@@ -174,7 +174,8 @@ def test_call_new_account_charge_after_precompile_touch(
     # stipend the callee received for free comes off the caller's delta.
     gas_costs = fork.gas_costs()
     if precompile == Address(0x01):
-        callee_cost = gas_costs.PRECOMPILE_ECRECOVER
+        # Empty input recovers nothing, so only the base is charged.
+        callee_cost = fork.ecrecover_gas(recovered=False, address_warm=False)
     elif precompile == Address(0x03):
         callee_cost = gas_costs.PRECOMPILE_RIPEMD160_BASE
     else:
