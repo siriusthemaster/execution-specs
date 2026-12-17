@@ -1529,6 +1529,46 @@ class Opcodes(Opcode, Enum):
     Source: [evm.codes/#20](https://www.evm.codes/#20)
     """
 
+    KECCAKF1600 = Opcode(
+        0x21,
+        popped_stack_items=1,
+        kwargs=["offset"],
+        metadata={"new_memory_size": 0, "old_memory_size": 0},
+    )
+    """
+    KECCAKF1600(offset)
+    ----
+
+    Description
+    ----
+    Apply the Keccak-f[1600] permutation in place to the 200 bytes of
+    memory at `offset`
+
+    Inputs
+    ----
+    - offset: byte offset in the memory of the 200-byte state
+
+    Outputs
+    ----
+    - None
+
+    Fork
+    ----
+    EIP-8563
+
+    Gas
+    ----
+    - static_gas = 60
+    - dynamic_gas = memory_expansion_cost
+
+    Metadata
+    ----
+    - new_memory_size: memory size after expansion in bytes (default: 0)
+    - old_memory_size: memory size before expansion in bytes (default: 0)
+
+    Source: [EIP-8563](https://eips.ethereum.org/EIPS/eip-8563)
+    """
+
     ADDRESS = Opcode(0x30, pushed_stack_items=1)
     """
     ADDRESS() = address

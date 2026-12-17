@@ -172,6 +172,7 @@ class GasCosts:
     OPCODE_RETURNDATACOPY_BASE: int = 0
     OPCODE_BLOBHASH: int = 0
     OPCODE_MCOPY_BASE: int = 0
+    OPCODE_KECCAKF1600: int = 0
     OPCODE_CLZ: int = 0
     OPCODE_TLOAD: int = 0
     OPCODE_TSTORE: int = 0
