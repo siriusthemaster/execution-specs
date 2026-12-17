@@ -343,8 +343,12 @@ def test_constant_gas(
             opcode = opcode[17]
         else:
             opcode = opcode[0]
+    # Expand memory beforehand over all the subject reads or writes, so
+    # that only its constant gas is measured. KECCAKF1600 permutes 200
+    # bytes from offset 0, which end in the word at 192.
+    memory_reach = Op.MLOAD(192) if opcode == Op.KECCAKF1600 else Op.MLOAD(0)
     setup_code = (
-        Op.MLOAD(0)
+        memory_reach
         + Op.POP
         + prepare_stack_constant_gas_oog(opcode)
         + create2_salt

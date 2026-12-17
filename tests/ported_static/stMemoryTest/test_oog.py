@@ -105,6 +105,12 @@ def subject_code(operation: str, pre: Alloc, fork: Fork) -> Bytecode:
             + Op.STOP
         )
         return code
+    if operation == "keccakf1600":
+        # The 200-byte state ends at REACH, a whole number of words.
+        code = (
+            Op.KECCAKF1600(offset=REACH - 200, new_memory_size=REACH) + Op.STOP
+        )
+        return code
     if operation == "calldatacopy":
         code = (
             Op.CALLDATACOPY(

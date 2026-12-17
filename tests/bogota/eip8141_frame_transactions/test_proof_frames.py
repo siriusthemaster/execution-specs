@@ -1508,6 +1508,15 @@ STATIC_CONTEXT_HALTING_OPS = [
 ]
 """State writes, which halt as in any static call."""
 
+LATER_EIP_HALTING_OPS = [
+    Op.KECCAKF1600,
+]
+"""
+Instructions of later EIPs that do not permit themselves in the pure
+context, so they halt there: EIP-8563 permits `KECCAKF1600` only in
+`STATICCALL` frames.
+"""
+
 
 def run_opcode(op: Opcode) -> Bytecode:
     """Return code running `op` on zero operands, then stopping."""
@@ -1559,7 +1568,11 @@ def pure_context_opcode_cases(fork: Fork) -> Iterator[ParameterSet]:
     other instruction valid on `fork`, which it admits.
     """
     valid_opcodes = fork.valid_opcodes()
-    halting = PURE_CONTEXT_HALTING_OPS + STATIC_CONTEXT_HALTING_OPS
+    halting = (
+        PURE_CONTEXT_HALTING_OPS
+        + STATIC_CONTEXT_HALTING_OPS
+        + [op for op in LATER_EIP_HALTING_OPS if op in valid_opcodes]
+    )
     for op in halting:
         assert op in valid_opcodes, f"{op} is not valid on {fork}"
         yield pytest.param(

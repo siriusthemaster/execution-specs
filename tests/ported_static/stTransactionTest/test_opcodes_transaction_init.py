@@ -281,6 +281,12 @@ CASES: dict[Opcodes, Case] = {
         + Op.MCOPY(dest_offset=0x80, offset=0x40, size=WORD),
     ),
     Op.MSIZE: Case(Op.MSIZE, 0x60, prefix=Op.MSTORE(offset=0x40, value=0)),
+    # EIP-8563: the first word of Keccak-f[1600] over an all-zero state.
+    Op.KECCAKF1600: Case(
+        Op.MLOAD(0),
+        0xE7DDE140798F25F18A47C033F9CCD584EEA95AA61E2698D54D49806F304715BD,
+        prefix=Op.KECCAKF1600(offset=0),
+    ),
     Op.PUSH0: Case(Op.PUSH0, 0),
     # --- Reading other accounts, against their known code and balance.
     Op.EXTCODESIZE: Case(
