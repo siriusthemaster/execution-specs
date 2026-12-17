@@ -739,12 +739,21 @@ def selfdestruct(evm: Evm) -> None:
     """
     Halt execution and register account for later deletion.
 
+    In a frame transaction, revert the current call frame with empty
+    return data instead, before reading the stack or charging gas, so
+    that an account created by the transaction cannot be deleted and
+    its nonce cannot return to zero.
+
     Parameters
     ----------
     evm :
         The current EVM frame.
 
     """
+    if evm.tx_env.frame_context is not None:
+        evm.output = Bytes(b"")
+        raise Revert
+
     if evm.is_static:
         raise WriteInStaticContext
 
