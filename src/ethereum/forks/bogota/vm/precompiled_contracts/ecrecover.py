@@ -19,16 +19,10 @@ from ethereum.exceptions import InvalidSignatureError
 from ethereum.state import Address
 from ethereum.utils.byte import left_pad_zero_bytes
 
-from ...state_tracker import get_account, get_code, get_transient_storage
+from ...state_tracker import get_account, get_code
 from ...vm import Evm
 from ...vm.gas import GasCosts, charge_gas
 from ...vm.memory import buffer_read
-
-VOUCH_PREFIX = keccak256(b"EIP-8151 vouch")
-"""
-Domain separator of the transient storage keys under which an account
-vouches for signatures.
-"""
 
 
 def ecrecover(evm: Evm) -> None:
@@ -43,11 +37,11 @@ def ecrecover(evm: Evm) -> None:
     bar such an account from sending transactions with its original key.
 
     An account holding such code can still vouch for a single signature: its
-    address is returned while its own transient storage holds a non-zero
-    value under the key derived from the four input words. Only code running
-    as the account can write there, so the account's code, not its original
+    address is returned once it has called the `VOUCH` precompile with the
+    same four input words earlier in the transaction. Only code running as
+    the account can make that call, so the account's code, not its original
     key, decides whether the signature counts. Looking up the vouch is free
-    and is not an access to the account's storage.
+    and is not an access to any account.
     """
     # These imports cause a circular import error
     # if they're not moved inside this method
@@ -60,7 +54,7 @@ def ecrecover(evm: Evm) -> None:
     data = evm.call_data
 
     # GAS
-    charge_gas(evm, GasCosts.PRECOMPILE_ECRECOVER)
+    charge_gas(evm, GasCosts.PRECOMPILE_ECRECOVER_BASE)
 
     # OPERATION
     message_hash_bytes = buffer_read(data, U256(0), U256(32))
@@ -112,15 +106,13 @@ def ecrecover(evm: Evm) -> None:
         # The key covers the four words as recovery read them, so call
         # data that is shorter or longer than 128 bytes vouches as its
         # zero-padded or truncated form.
-        vouch_key = keccak256(
-            VOUCH_PREFIX
-            + message_hash_bytes
+        signature_key = keccak256(
+            message_hash_bytes
             + v.to_be_bytes32()
             + r.to_be_bytes32()
             + s.to_be_bytes32()
         )
-        vouch = get_transient_storage(tx_state, address, vouch_key)
-        if vouch == U256(0):
+        if (address, signature_key) not in tx_state.vouched_signatures:
             return
 
     evm.output = left_pad_zero_bytes(address, 32)

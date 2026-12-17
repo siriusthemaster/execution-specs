@@ -105,6 +105,20 @@ class GasCosts:
 
     # Precompiles
     PRECOMPILE_ECRECOVER: Final[ExecutionGas] = ExecutionGas(Uint(3000))
+    PRECOMPILE_ECRECOVER_BASE: Final[ExecutionGas] = ExecutionGas(
+        PRECOMPILE_ECRECOVER - Uint(2) * WARM_ACCESS
+    )
+    """
+    Base cost of the `ecRecover` precompile, charged before recovery.
+
+    Lowered from [`PRECOMPILE_ECRECOVER`][ecr] by two warm accesses, so
+    that a recovery of a warm address costs that much in total. The
+    recovery priced into authorizations stays at
+    [`PRECOMPILE_ECRECOVER`][ecr].
+
+    [ecr]: ref:ethereum.forks.bogota.vm.gas.GasCosts.PRECOMPILE_ECRECOVER
+    """  # noqa: E501
+    PRECOMPILE_VOUCH: Final[ExecutionGas] = ExecutionGas(Uint(100))
     PRECOMPILE_P256VERIFY: Final[ExecutionGas] = ExecutionGas(Uint(6900))
     PRECOMPILE_SHA256_BASE: Final[ExecutionGas] = ExecutionGas(Uint(60))
     PRECOMPILE_SHA256_PER_WORD: Final[ExecutionGas] = ExecutionGas(Uint(12))

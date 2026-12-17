@@ -32,7 +32,6 @@ from .helpers import (
     recover,
     signed_input,
     store_recovery,
-    vouch_slot,
     write_vouch,
 )
 from .spec import ref_spec_8151
@@ -139,7 +138,6 @@ def test_vouch_at_transition(
     one.
     """
     signer = pre.fund_eoa(code=VOUCH_CODE)
-    slot = vouch_slot(signed_input(signer))
     sender = pre.fund_eoa()
 
     blocks: list[Block] = []
@@ -154,7 +152,8 @@ def test_vouch_at_transition(
                 storage, SENTINEL if activated else signer, label="unvouched"
             )
             + Op.SSTORE(
-                storage.store_next(1, "vouch_call"), write_vouch(signer, slot)
+                storage.store_next(1, "vouch_call"),
+                write_vouch(signer, signed_input(signer)),
             )
             + store_recovery(storage, signer, label="vouched"),
             storage=storage.canary(),

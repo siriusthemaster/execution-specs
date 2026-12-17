@@ -8,6 +8,10 @@ Reading the account is priced as an account access plus a code read.
 https://eips.ethereum.org/EIPS/eip-8151
 """
 
+from typing import List
+
+from execution_testing.base_types import Address
+
 from ....base_fork import BaseFork
 
 
@@ -15,17 +19,33 @@ class EIP8151(BaseFork):
     """EIP-8151 class."""
 
     @classmethod
+    def precompiles(cls) -> List[Address]:
+        """
+        Add the precompile through which an account vouches for a
+        signature.
+
+        VOUCH = 0x12
+        """
+        return [
+            Address(0x12, label="VOUCH"),
+        ] + super(EIP8151, cls).precompiles()
+
+    @classmethod
     def ecrecover_gas(cls, *, recovered: bool, address_warm: bool) -> int:
         """
-        A recovered address is charged a warm or cold account access and a
-        code read on top of the base fee; a failed recovery reads no account.
+        Lower the base fee by two warm accesses, and charge a recovered
+        address a warm or cold account access and a code read on top of
+        it; a failed recovery reads no account.
         """
-        base_gas = super(EIP8151, cls).ecrecover_gas(
-            recovered=recovered, address_warm=address_warm
+        gas_costs = cls.gas_costs()
+        base_gas = (
+            super(EIP8151, cls).ecrecover_gas(
+                recovered=recovered, address_warm=address_warm
+            )
+            - 2 * gas_costs.WARM_ACCESS
         )
         if not recovered:
             return base_gas
-        gas_costs = cls.gas_costs()
         if address_warm:
             access_gas = gas_costs.WARM_ACCESS
         else:

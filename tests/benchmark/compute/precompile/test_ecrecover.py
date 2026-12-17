@@ -431,32 +431,32 @@ def test_ecrecover_success_warm(
 @pytest.mark.valid_from("EIP8151")
 @pytest.mark.pre_alloc_mutable
 @pytest.mark.parametrize(
-    "vouch", [pytest.param(1, id="nonzero"), pytest.param(0, id="zero")]
+    "vouch",
+    [pytest.param(True, id="vouched"), pytest.param(False, id="other-input")],
 )
 def test_ecrecover_success_warm_vouch(
     benchmark_test: BenchmarkTestFiller,
     pre: Alloc,
     fork: Fork,
     gas_benchmark_value: int,
-    vouch: int,
+    vouch: bool,
 ) -> None:
     """
     Benchmark ECRECOVER recovering the account running the loop, which
-    writes `vouch` to the signature's vouch slot before every call.
+    calls the `VOUCH` precompile before every call: for the signature, or
+    for the input one byte further on, which vouches for something else.
     """
-    # The vouch slot hashes the prefix and the input, so the input follows
-    # the prefix in memory.
-    prefix_size = len(AccountCodeSpec.VOUCH_PREFIX)
-    memory = RecoveryMemory(base=prefix_size)
-    vouch_slot = Op.SHA3(0, memory.s_step, data_size=memory.s_step)
-    # `PUSH1` even for a zero vouch, so both runs execute the same code.
-    body = Op.TSTORE(vouch_slot, Op.PUSH1(vouch)) + stepping_recovery(
-        memory, returns_address=bool(vouch)
-    )
+    memory = RecoveryMemory()
+    # `PUSH1` for either offset, so both runs execute the same code.
+    body = Op.POP(
+        Op.CALL(
+            gas=Op.GAS,
+            address=AccountCodeSpec.VOUCH,
+            args_offset=Op.PUSH1(memory.base + (0 if vouch else 1)),
+            args_size=EcrecoverInput.size(),
+        )
+    ) + stepping_recovery(memory, returns_address=vouch)
     code = recovery_loop(
-        setup=Op.MSTORE(
-            0, AccountCodeSpec.VOUCH_PREFIX, new_memory_size=prefix_size
-        ),
         body=body,
         recovery_gas=fork.ecrecover_gas(recovered=True, address_warm=True),
         memory=memory,
