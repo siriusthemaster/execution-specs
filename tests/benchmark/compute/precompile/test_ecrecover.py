@@ -454,11 +454,16 @@ def test_ecrecover_success_warm_vouch(
             address=AccountCodeSpec.VOUCH,
             args_offset=Op.PUSH1(memory.base + (0 if vouch else 1)),
             args_size=EcrecoverInput.size(),
+            # gas accounting
+            address_warm=True,
         )
     ) + stepping_recovery(memory, returns_address=vouch)
     code = recovery_loop(
         body=body,
-        recovery_gas=fork.ecrecover_gas(recovered=True, address_warm=True),
+        # The loop runs two subcalls per iteration: `VOUCH`, then the
+        # recovery.
+        recovery_gas=AccountCodeSpec.VOUCH_GAS
+        + fork.ecrecover_gas(recovered=True, address_warm=True),
         memory=memory,
     )
     signer = pre.fund_eoa(code=code)
