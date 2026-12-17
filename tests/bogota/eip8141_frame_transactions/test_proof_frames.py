@@ -1500,7 +1500,7 @@ def test_pure_context_opcodes(
                 "empty_account",
                 "inactive_0x81a0",
                 "inactive_0x81a4",
-                "inactive_0x12",
+                "inactive_after_low_precompiles",
                 "delegated_to_precompile",
             )
         ],
@@ -1546,8 +1546,17 @@ def test_pure_context_staticcall(
             address = Address(0x81A0)
         case "inactive_0x81a4":
             address = Address(0x81A4)
-        case "inactive_0x12":
-            address = Address(0x12)
+        case "inactive_after_low_precompiles":
+            # The first address after the precompiles below 0x100, which
+            # moves when a fork assigns the next one (0x12 under EIP-8151).
+            address = Address(
+                max(
+                    int.from_bytes(p, "big")
+                    for p in fork.precompiles()
+                    if int.from_bytes(p, "big") < 0x100
+                )
+                + 1
+            )
         case "delegated_to_precompile":
             address = pre.fund_eoa(amount=0, delegation=Address(0x04))
         case _:
