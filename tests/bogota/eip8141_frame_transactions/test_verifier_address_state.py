@@ -73,6 +73,10 @@ def test_selfdestruct_to_verifier(
     pays the cold access to the verifier and the creation of its
     account, and the balance arrives. The balance does not disturb the
     verifier's evaluation.
+
+    The `SELFDESTRUCT` runs in an ordinary transaction: in a frame
+    transaction it reverts its call frame and moves no balance
+    (`test_selfdestruct.py`).
     """
     code = Op.SELFDESTRUCT(
         address=protocol_verifier, address_warm=False, account_new=True
@@ -81,9 +85,8 @@ def test_selfdestruct_to_verifier(
     sender = pre.fund_eoa()
 
     destructing_tx = Transaction(
-        sender=sender,
-        frames=[Frame.verify(), Frame.default(target=destructed, code=code)],
-    ).resolve_frames(fork)
+        sender=sender, to=destructed, gas_limit=1_000_000
+    )
     proving_tx = Transaction(
         sender=sender,
         nonce=1,
