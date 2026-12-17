@@ -13,13 +13,17 @@ Implementations of the EVM keccak instructions.
 
 from ethereum_types.numeric import U256, Uint
 
-from ethereum.crypto.hash import keccak256
+from ethereum.crypto.hash import (
+    KECCAK_F1600_STATE_SIZE,
+    keccak256,
+    keccak_f1600,
+)
 from ethereum.utils.numeric import ceil32
 
 from ...fork_types import ExecutionGas
 from .. import Evm
 from ..gas import GasCosts, calculate_gas_extend_memory, charge_gas
-from ..memory import memory_read_bytes
+from ..memory import memory_read_bytes, memory_write
 from ..stack import pop, push
 
 
@@ -57,6 +61,40 @@ def keccak(evm: Evm) -> None:
     hashed = keccak256(data)
 
     push(evm.stack, U256.from_be_bytes(hashed))
+
+    # PROGRAM COUNTER
+    evm.pc += Uint(1)
+
+
+def keccak_permutation(evm: Evm) -> None:
+    """
+    Apply the Keccak-f[1600] permutation in place to 200 bytes of memory.
+
+    The 200 bytes at `offset` are read as the 25 little-endian 64-bit lanes
+    of the Keccak state, permuted with the 24 rounds of Keccak-f[1600], and
+    written back to the same place. Memory is expanded first if it does not
+    reach `offset + 200`.
+
+    Parameters
+    ----------
+    evm :
+        The current EVM frame.
+
+    """
+    # STACK
+    offset = pop(evm.stack)
+
+    # GAS
+    state_size = U256(KECCAK_F1600_STATE_SIZE)
+    extend_memory = calculate_gas_extend_memory(
+        evm.memory, [(offset, state_size)]
+    )
+    charge_gas(evm, GasCosts.OPCODE_KECCAKF1600 + extend_memory.cost)
+
+    # OPERATION
+    evm.memory += b"\x00" * extend_memory.expand_by
+    state = memory_read_bytes(evm.memory, offset, state_size)
+    memory_write(evm.memory, offset, keccak_f1600(state))
 
     # PROGRAM COUNTER
     evm.pc += Uint(1)

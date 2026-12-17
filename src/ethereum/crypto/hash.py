@@ -93,3 +93,108 @@ def keccak512(buffer: bytes | bytearray) -> Hash64:
 
     """
     return Hash64(_keccak512_digest(buffer))
+
+
+KECCAK_F1600_STATE_SIZE = 200
+"""Size in bytes of the Keccak-f[1600] state (25 lanes of 64 bits)."""
+
+_KECCAK_ROUND_CONSTANTS = (
+    0x0000000000000001,
+    0x0000000000008082,
+    0x800000000000808A,
+    0x8000000080008000,
+    0x000000000000808B,
+    0x0000000080000001,
+    0x8000000080008081,
+    0x8000000000008009,
+    0x000000000000008A,
+    0x0000000000000088,
+    0x0000000080008009,
+    0x000000008000000A,
+    0x000000008000808B,
+    0x800000000000008B,
+    0x8000000000008089,
+    0x8000000000008003,
+    0x8000000000008002,
+    0x8000000000000080,
+    0x000000000000800A,
+    0x800000008000000A,
+    0x8000000080008081,
+    0x8000000000008080,
+    0x0000000080000001,
+    0x8000000080008008,
+)
+
+# Rotation offsets of the rho step, indexed `[x][y]`.
+_KECCAK_RHO_OFFSETS = (
+    (0, 36, 3, 41, 18),
+    (1, 44, 10, 45, 2),
+    (62, 6, 43, 15, 61),
+    (28, 55, 25, 21, 56),
+    (27, 20, 39, 8, 14),
+)
+
+_LANE_MASK = (1 << 64) - 1
+
+
+def _rotate_lane(lane: int, offset: int) -> int:
+    """Rotate a 64-bit lane left by `offset` bits."""
+    offset %= 64
+    return ((lane << offset) | (lane >> (64 - offset))) & _LANE_MASK
+
+
+def keccak_f1600(state: bytes | bytearray) -> bytes:
+    """
+    Apply the 24-round Keccak-f[1600] permutation to a 200-byte state.
+
+    The state is read as 25 little-endian 64-bit lanes, lane `(x, y)` at
+    byte offset `8 * (x + 5 * y)`, as in FIPS 202 Section 3.1.2 and
+    Appendix B.1. Each round applies the theta, rho, pi, chi and iota steps
+    of FIPS 202 Sections 3.2 and 3.3.
+    """
+    if len(state) != KECCAK_F1600_STATE_SIZE:
+        raise ValueError("Keccak-f[1600] state must be 200 bytes")
+
+    lanes = [
+        [
+            int.from_bytes(
+                state[8 * (x + 5 * y) : 8 * (x + 5 * y) + 8], "little"
+            )
+            for y in range(5)
+        ]
+        for x in range(5)
+    ]
+
+    for round_constant in _KECCAK_ROUND_CONSTANTS:
+        # Theta: add the parity of two neighbouring columns to each lane.
+        parity = [
+            lanes[x][0] ^ lanes[x][1] ^ lanes[x][2] ^ lanes[x][3] ^ lanes[x][4]
+            for x in range(5)
+        ]
+        for x in range(5):
+            effect = parity[(x - 1) % 5] ^ _rotate_lane(parity[(x + 1) % 5], 1)
+            for y in range(5):
+                lanes[x][y] ^= effect
+
+        # Rho and pi: rotate each lane and move it to its new position.
+        moved = [[0] * 5 for _ in range(5)]
+        for x in range(5):
+            for y in range(5):
+                moved[y][(2 * x + 3 * y) % 5] = _rotate_lane(
+                    lanes[x][y], _KECCAK_RHO_OFFSETS[x][y]
+                )
+
+        # Chi: combine each lane with the two lanes after it in its row.
+        for x in range(5):
+            for y in range(5):
+                lanes[x][y] = moved[x][y] ^ (
+                    (~moved[(x + 1) % 5][y] & _LANE_MASK)
+                    & moved[(x + 2) % 5][y]
+                )
+
+        # Iota: add the round constant to lane (0, 0).
+        lanes[0][0] ^= round_constant
+
+    return b"".join(
+        lanes[x][y].to_bytes(8, "little") for y in range(5) for x in range(5)
+    )
