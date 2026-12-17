@@ -28,6 +28,7 @@ from execution_testing import (
     Conditional,
     Fork,
     Frame,
+    FrameFlag,
     Hash,
     Op,
     StateTestFiller,
@@ -457,6 +458,52 @@ def test_vouch_call_opcodes(
     )
 
 
+@pytest.mark.pre_alloc_mutable
+def test_vouch_call_with_value(
+    state_test: StateTestFiller,
+    pre: Alloc,
+) -> None:
+    """
+    Test that a `CALL` to `VOUCH` that sends value succeeds, moves the
+    value to the `VOUCH` address and vouches for the input.
+    """
+    signer_storage = Storage()
+    signer = pre.fund_eoa(
+        code=Op.CALLDATACOPY(0, 0, INPUT_SIZE)
+        + Op.SSTORE(
+            signer_storage.store_next(1, "vouch_call"),
+            Op.CALL(
+                gas=Op.GAS,
+                address=Spec.VOUCH,
+                value=1,
+                args_size=INPUT_SIZE,
+            ),
+        )
+    )
+
+    storage = Storage()
+    caller = pre.deploy_contract(
+        LOAD_INPUT
+        + Op.POP(write_vouch(signer, signed_input(signer)))
+        + store_recovery(storage, signer, label="vouched"),
+        storage=storage.canary(),
+    )
+
+    tx = Transaction(
+        to=caller, data=signed_input(signer), sender=pre.fund_eoa()
+    )
+
+    state_test(
+        pre=pre,
+        post={
+            caller: Account(storage=storage),
+            signer: Account(storage=signer_storage),
+            Spec.VOUCH: Account(balance=1),
+        },
+        tx=tx,
+    )
+
+
 @pytest.mark.parametrize(
     "gas,call_succeeds",
     [
@@ -783,6 +830,57 @@ def test_vouch_reaches_later_frame(
             Frame.proof(sender),
             Frame.verify(),
             Frame.default(target=voucher),
+            Frame.default(target=later_probe, data=signed_input(signer)),
+        ],
+    )
+
+    state_test(
+        pre=pre,
+        post={later_probe: Account(storage=later_storage)},
+        tx=tx,
+    )
+
+
+@pytest.mark.parametrize(
+    "unrolled",
+    [
+        pytest.param(False, id="batch-succeeds"),
+        pytest.param(True, id="batch-unrolled"),
+    ],
+)
+@pytest.mark.pre_alloc_mutable
+def test_vouch_in_atomic_batch(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    unrolled: bool,
+) -> None:
+    """
+    Test that a vouch made in a frame of an atomic batch serves a later
+    frame when the batch succeeds, and is removed with the batch when a
+    later frame of the batch reverts.
+    """
+    signer = pre.fund_eoa(code=VOUCH_CODE)
+    sender = pre.fund_eoa()
+
+    voucher_code = Op.POP(write_vouch(signer, signed_input(signer)))
+    voucher = pre.deploy_contract(voucher_code)
+    closer_code = Op.REVERT(0, 0) if unrolled else Op.STOP
+    closer = pre.deploy_contract(closer_code)
+    later_storage = Storage()
+    probe_code = LOAD_INPUT + store_recovery(
+        later_storage, SENTINEL if unrolled else signer, label="later"
+    )
+    later_probe = pre.deploy_contract(
+        probe_code, storage=later_storage.canary()
+    )
+
+    tx = Transaction(
+        sender=sender,
+        frames=[
+            Frame.verify(),
+            Frame.default(target=voucher, flags=FrameFlag.ATOMIC_BATCH),
+            # Ends the batch; reverting unrolls it.
+            Frame.default(target=closer),
             Frame.default(target=later_probe, data=signed_input(signer)),
         ],
     )

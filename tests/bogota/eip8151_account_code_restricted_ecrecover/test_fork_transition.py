@@ -34,7 +34,7 @@ from .helpers import (
     store_recovery,
     write_vouch,
 )
-from .spec import ref_spec_8151
+from .spec import Spec, ref_spec_8151
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8151.git_path
 REFERENCE_SPEC_VERSION = ref_spec_8151.version
@@ -166,6 +166,47 @@ def test_vouch_at_transition(
                         to=caller, data=signed_input(signer), sender=sender
                     )
                 ],
+            )
+        )
+        post[caller] = Account(storage=storage)
+
+    blockchain_test(pre=pre, blocks=blocks, post=post)
+
+
+def test_static_call_to_vouch_at_transition(
+    blockchain_test: BlockchainTestFiller,
+    pre: Alloc,
+) -> None:
+    """
+    Test that a `STATICCALL` to the `VOUCH` address succeeds before the
+    fork, when the address holds no code, and halts from the fork on.
+    """
+    sender = pre.fund_eoa()
+
+    blocks: list[Block] = []
+    post: dict[Address, Account] = {}
+    for timestamp in (FORK_TIMESTAMP - 1, FORK_TIMESTAMP, FORK_TIMESTAMP + 1):
+        activated = timestamp >= FORK_TIMESTAMP
+
+        storage = Storage()
+        # The halt burns the gas it was given, so the call gets a fixed
+        # amount and leaves the rest for the stores.
+        caller = pre.deploy_contract(
+            Op.SSTORE(
+                storage.store_next(int(not activated), "static_call"),
+                Op.STATICCALL(
+                    gas=10_000, address=Spec.VOUCH, args_size=INPUT_SIZE
+                ),
+            )
+            + Op.SSTORE(
+                storage.store_next(0, "returndatasize"), Op.RETURNDATASIZE
+            ),
+            storage=storage.canary(),
+        )
+        blocks.append(
+            Block(
+                timestamp=timestamp,
+                txs=[Transaction(to=caller, sender=sender)],
             )
         )
         post[caller] = Account(storage=storage)
