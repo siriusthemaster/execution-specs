@@ -111,6 +111,25 @@ of thousands of skip lines.
 """
 
 
+SELFDESTRUCT_OPCODE = 0xFF
+
+
+def may_run_selfdestruct(tx: Transaction, pre: "Alloc | None") -> bool:
+    """
+    Check whether the transaction may run `SELFDESTRUCT`: an account's
+    code holds the instruction, or a `0xFF` byte anywhere in the code or
+    the calldata may become code that holds it, such as init code.
+    """
+    if SELFDESTRUCT_OPCODE in bytes(tx.data):
+        return True
+    if pre is None:
+        return False
+    return any(
+        account is not None and SELFDESTRUCT_OPCODE in bytes(account.code)
+        for account in pre.root.values()
+    )
+
+
 def skip_frame_variant(reason: str) -> None:
     """
     Skip generating this frame variant, tagged for terminal reporting
@@ -247,6 +266,10 @@ def as_frame_transaction(
         skip_frame_variant("the sender's proof frame needs its key")
     if "state_gas_reservoir" in tx.model_fields_set:
         skip_frame_variant("frame budgets replace the state gas reservoir")
+    if may_run_selfdestruct(tx, pre):
+        # EIP-8141 reverts `SELFDESTRUCT` in a frame transaction, so a
+        # test expecting its effects has no frame equivalent.
+        skip_frame_variant("SELFDESTRUCT reverts in a frame transaction")
     if pre is not None:
         sender_account = pre[tx.sender] if tx.sender in pre else None
         if sender_account is not None and sender_account.code:
