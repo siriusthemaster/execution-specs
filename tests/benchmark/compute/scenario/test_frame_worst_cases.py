@@ -730,11 +730,14 @@ of two such fields is the longest slice `HASCLAIM` reads (130 bytes).
 @pytest.mark.repricing
 @pytest.mark.parametrize("envelope_bytes", [0, 128 * 1024])
 @pytest.mark.parametrize(
-    "explicit_field",
+    "explicit_field,signature_hash_length",
     [
-        pytest.param(None, id="signature_hash_claim_66_bytes"),
-        pytest.param(LONGEST_CLAIM_FIELD[:32], id="explicit_claim_66_bytes"),
-        pytest.param(LONGEST_CLAIM_FIELD, id="explicit_claim_130_bytes"),
+        pytest.param(None, 32, id="signature_hash_claim_66_bytes"),
+        pytest.param(None, 40, id="signature_hash_claim_74_bytes"),
+        pytest.param(
+            LONGEST_CLAIM_FIELD[:32], 32, id="explicit_claim_66_bytes"
+        ),
+        pytest.param(LONGEST_CLAIM_FIELD, 32, id="explicit_claim_130_bytes"),
     ],
 )
 def test_signature_hash_claims(
@@ -745,6 +748,7 @@ def test_signature_hash_claims(
     tx_gas_limit: int,
     envelope_bytes: int,
     explicit_field: bytes | None,
+    signature_hash_length: int,
 ) -> None:
     """
     Fill a block with `HASCLAIM` of a claim the transaction proves,
@@ -753,34 +757,47 @@ def test_signature_hash_claims(
     By default the claim is the sender's 66-byte secp256k1 claim with a
     zero `msg`, which `HASCLAIM` resolves to the signature hash, so a
     client deriving the hash per call pays the envelope's length per
-    call; the empty envelope is the control. With `explicit_field`, it
-    is instead a claim whose `key` and `msg` are both that field, proven
-    by a contract verifier that accepts every claim: a 32-byte field
-    gives a 66-byte claim priced like the default but with a literal
-    `msg`, and a 64-byte field the 130-byte claim, the longest slice
-    `HASCLAIM` reads and charges per word. Either way each call finds
-    the claim.
+    call; the empty envelope is the control. Every other claim is proven
+    by a contract verifier that accepts every claim, as a signer signs
+    only the 32-byte hash:
+
+    - a zero `msg` of `signature_hash_length` 40, resolved to the 40-byte
+      signature hash (a 74-byte claim);
+    - with `explicit_field`, a claim whose `key` and `msg` are both that
+      field: a 32-byte field gives a 66-byte claim priced like the
+      default but with a literal `msg`, and a 64-byte field the 130-byte
+      claim, the longest slice `HASCLAIM` reads and charges per word.
+
+    Either way each call finds the claim.
     """
     sender = pre.fund_eoa()
     proofs = [Frame.proof(sender)]
-    if explicit_field is not None:
+    if explicit_field is None and signature_hash_length == 32:
+        claim_code, length, memory_size = write_claim(sender)
+        claim_verifier: int | Address = Spec.SECP256K1_VERIFIER
+    else:
+        # A signer signs only the 32-byte hash, so a claim of the 40-byte
+        # hash is proven by the contract verifier too.
+        key = (
+            LONGEST_CLAIM_FIELD[:32]
+            if explicit_field is None
+            else (explicit_field)
+        )
         verifier = pre.deploy_contract(code=Op.STOP)
         proofs.append(
             Frame.proof(
-                key=explicit_field,
+                key=key,
                 msg=explicit_field,
+                msg_length=signature_hash_length,
                 proof=b"",
                 target=verifier,
                 gas_limit=100_000,
             )
         )
         claim_code, length, memory_size = write_claim(
-            explicit_field, explicit_field
+            key, explicit_field, msg_length=signature_hash_length
         )
-        claim_verifier: int | Address = verifier
-    else:
-        claim_code, length, memory_size = write_claim(sender)
-        claim_verifier = Spec.SECP256K1_VERIFIER
+        claim_verifier = verifier
     # Stack neutral: a block left holding its result would overflow the
     # stack while pushing the next block's three operands.
     attack = Op.POP(
