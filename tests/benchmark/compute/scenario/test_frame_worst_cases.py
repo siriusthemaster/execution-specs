@@ -730,10 +730,11 @@ of two such fields is the longest slice `HASCLAIM` reads (130 bytes).
 @pytest.mark.repricing
 @pytest.mark.parametrize("envelope_bytes", [0, 128 * 1024])
 @pytest.mark.parametrize(
-    "longest_claim",
+    "explicit_field",
     [
-        pytest.param(False, id="signature_hash_claim_66_bytes"),
-        pytest.param(True, id="explicit_claim_130_bytes"),
+        pytest.param(None, id="signature_hash_claim_66_bytes"),
+        pytest.param(LONGEST_CLAIM_FIELD[:32], id="explicit_claim_66_bytes"),
+        pytest.param(LONGEST_CLAIM_FIELD, id="explicit_claim_130_bytes"),
     ],
 )
 def test_signature_hash_claims(
@@ -743,7 +744,7 @@ def test_signature_hash_claims(
     gas_benchmark_value: int,
     tx_gas_limit: int,
     envelope_bytes: int,
-    longest_claim: bool,
+    explicit_field: bytes | None,
 ) -> None:
     """
     Fill a block with `HASCLAIM` of a claim the transaction proves,
@@ -752,27 +753,29 @@ def test_signature_hash_claims(
     By default the claim is the sender's 66-byte secp256k1 claim with a
     zero `msg`, which `HASCLAIM` resolves to the signature hash, so a
     client deriving the hash per call pays the envelope's length per
-    call; the empty envelope is the control. With `longest_claim`, it is
-    instead a 130-byte claim of a 64-byte `key` and `msg`, the longest
-    slice `HASCLAIM` reads and charges per word, proven by a contract
-    verifier that accepts every claim. Either way each call finds the
-    claim.
+    call; the empty envelope is the control. With `explicit_field`, it
+    is instead a claim whose `key` and `msg` are both that field, proven
+    by a contract verifier that accepts every claim: a 32-byte field
+    gives a 66-byte claim priced like the default but with a literal
+    `msg`, and a 64-byte field the 130-byte claim, the longest slice
+    `HASCLAIM` reads and charges per word. Either way each call finds
+    the claim.
     """
     sender = pre.fund_eoa()
     proofs = [Frame.proof(sender)]
-    if longest_claim:
+    if explicit_field is not None:
         verifier = pre.deploy_contract(code=Op.STOP)
         proofs.append(
             Frame.proof(
-                key=LONGEST_CLAIM_FIELD,
-                msg=LONGEST_CLAIM_FIELD,
+                key=explicit_field,
+                msg=explicit_field,
                 proof=b"",
                 target=verifier,
                 gas_limit=100_000,
             )
         )
         claim_code, length, memory_size = write_claim(
-            LONGEST_CLAIM_FIELD, LONGEST_CLAIM_FIELD
+            explicit_field, explicit_field
         )
         claim_verifier: int | Address = verifier
     else:
