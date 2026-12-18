@@ -264,6 +264,38 @@ def test_may_run_selfdestruct_from_calldata(
     assert may_run_selfdestruct(tx, pre) is expected
 
 
+@pytest.mark.parametrize(
+    "caller_code_names_factory,expected",
+    [
+        pytest.param(False, False, id="factory_not_reached"),
+        pytest.param(True, True, id="caller_names_factory"),
+    ],
+)
+def test_may_run_selfdestruct_from_calldata_through_caller(
+    caller_code_names_factory: bool, expected: bool
+) -> None:
+    """
+    A contract creating from calldata counts when another account's code
+    names it, and not when the transaction never reaches it.
+    """
+    factory = Address(0x1000)
+    caller = Address(0x2000)
+    caller_code = (
+        Op.CALL(address=factory) if caller_code_names_factory else Op.STOP
+    )
+    pre = Alloc(
+        {
+            factory: Account(
+                code=Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE)
+                + Op.CREATE(0, 0, Op.CALLDATASIZE)
+            ),
+            caller: Account(code=caller_code),
+        }
+    )
+    tx = Transaction(to=caller, data=SELFDESTRUCT_INITCODE)
+    assert may_run_selfdestruct(tx, pre) is expected
+
+
 def test_frame_transaction_variant_skips_selfdestruct() -> None:
     """A test whose contract runs `SELFDESTRUCT` gets no frame variant."""
     contract = Address(0x1000)

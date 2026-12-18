@@ -207,11 +207,27 @@ def _creates_from_calldata(code: bytes) -> bool:
     )
 
 
+def _pushes_address(code: bytes, address: bytes) -> bool:
+    """
+    Check whether `code` pushes `address`, in full or without its leading
+    zero bytes, as a `PUSH` operand.
+    """
+    return any(
+        0 < len(data) <= len(address)
+        and data.rjust(len(address), b"\x00") == address
+        for _, data in _instructions(code)
+    )
+
+
 def may_run_selfdestruct(tx: Transaction, pre: "Alloc | None") -> bool:
     """
     Check whether the transaction may run `SELFDESTRUCT`: an account's
     code may run it, or creates a contract from calldata whose init code
     holds it.
+
+    A contract creating from calldata counts only when the transaction
+    calls it or another account's code names it, so a factory that is
+    present in every pre-state but never reached does not count.
     """
     if pre is None:
         return False
@@ -222,8 +238,18 @@ def may_run_selfdestruct(tx: Transaction, pre: "Alloc | None") -> bool:
     ]
     if any(runs_selfdestruct(code) for code in codes):
         return True
-    return _holds_selfdestruct(bytes(tx.data)) and any(
-        _creates_from_calldata(code) for code in codes
+    if not _holds_selfdestruct(bytes(tx.data)):
+        return False
+    creators = [
+        bytes(address)
+        for address, account in pre.root.items()
+        if account is not None and _creates_from_calldata(bytes(account.code))
+    ]
+    target = None if tx.to is None else bytes(tx.to)
+    return any(
+        creator == target
+        or any(_pushes_address(code, creator) for code in codes)
+        for creator in creators
     )
 
 
