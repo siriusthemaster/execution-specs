@@ -408,7 +408,7 @@ def test_tstore_rollback_on_callcode_revert(
     """
     callee_code = (
         Op.TSTORE(4, 1)
-        + Op.CALL(address=0x06)  # call identity precompile
+        + Op.CALL(address=0x06)  # call the BN254 addition precompile
         + Op.POP
         + Op.REVERT(0, 0)
     )
