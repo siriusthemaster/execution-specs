@@ -132,7 +132,14 @@ class SelfDestructCases(PytestParameterEnum):
                 CalldataCase(
                     value=1,
                     action=Op.TSTORE(0xFF, 0x100)
-                    + call_option(2)
+                    + Op.MSTORE(value=2)
+                    + Op.CALL(
+                        address=Op.ADDRESS,
+                        args_offset=0,
+                        args_size=32,
+                        ret_offset=0,
+                        ret_size=32,
+                    )
                     + Op.MSTORE(0, Op.TLOAD(0xFF))
                     + Op.RETURN(0, 32),
                 ),
