@@ -116,25 +116,73 @@ MSTORE_OPCODE = 0x52
 OR_OPCODE = 0x17
 CREATE_OPCODES = (0xF0, 0xF5)
 CALLDATACOPY_OPCODE = 0x37
+CODECOPY_OPCODES = {0x39, 0x3C}
+JUMPDEST_OPCODE = 0x5B
+TERMINATING_OPCODES = {0x00, 0x56, 0xF3, 0xFD, 0xFE, 0xFF}
+ONE_BYTE_IMMEDIATE_OPCODES = {0xE6, 0xE7, 0xE8}
 MEMORY_REPLAY_LIMIT = 0x10000
 
 
+def _immediate_size(opcode: int) -> int:
+    """Return the number of immediate bytes following `opcode`."""
+    if 0x60 <= opcode <= 0x7F:
+        return opcode - 0x5F
+    if opcode in ONE_BYTE_IMMEDIATE_OPCODES:
+        return 1
+    return 0
+
+
 def _instructions(code: bytes) -> List[tuple[int, bytes]]:
-    """Split `code` into (opcode, push data) pairs from its first byte."""
+    """
+    Split `code` into (opcode, immediate data) pairs from its first byte:
+    the data of a `PUSH`, or the one-byte immediate of `DUPN`, `SWAPN`
+    and `EXCHANGE`.
+    """
     instructions = []
     position = 0
     while position < len(code):
         opcode = code[position]
-        size = opcode - 0x5F if 0x60 <= opcode <= 0x7F else 0
+        size = _immediate_size(opcode)
         instructions.append((opcode, code[position + 1 : position + 1 + size]))
         position += 1 + size
     return instructions
 
 
-def _holds_selfdestruct(code: bytes) -> bool:
-    """Check whether `code` holds a `SELFDESTRUCT` instruction."""
-    return any(
-        opcode == SELFDESTRUCT_OPCODE for opcode, _ in _instructions(code)
+def _reachable_instructions(code: bytes) -> List[tuple[int, bytes]]:
+    """
+    Return the instructions of `code` that execution can reach: after a
+    terminating instruction, none until the next `JUMPDEST`.
+    """
+    reachable = []
+    dead = False
+    for opcode, data in _instructions(code):
+        if opcode == JUMPDEST_OPCODE:
+            dead = False
+        if not dead:
+            reachable.append((opcode, data))
+        if opcode in TERMINATING_OPCODES:
+            dead = True
+    return reachable
+
+
+def _holds_selfdestruct(code: bytes, *, reachable_only: bool = False) -> bool:
+    """
+    Check whether `code` holds a `SELFDESTRUCT` instruction, only among
+    its reachable instructions if `reachable_only`.
+    """
+    instructions = (
+        _reachable_instructions(code)
+        if reachable_only
+        else _instructions(code)
+    )
+    return any(opcode == SELFDESTRUCT_OPCODE for opcode, _ in instructions)
+
+
+def _creates_from_code(code: bytes) -> bool:
+    """Check whether `code` copies code and creates a contract."""
+    opcodes = {opcode for opcode, _ in _instructions(code)}
+    return bool(opcodes & CODECOPY_OPCODES) and any(
+        opcode in opcodes for opcode in CREATE_OPCODES
     )
 
 
@@ -188,13 +236,14 @@ def _created_code(code: bytes) -> List[bytes]:
     return created
 
 
-def runs_selfdestruct(code: bytes) -> bool:
+def runs_selfdestruct(code: bytes, *, reachable_only: bool = False) -> bool:
     """
     Check whether `code` may run `SELFDESTRUCT`: it holds the
-    instruction, or creates a contract from init code it wrote to memory
-    that holds it.
+    instruction (among its reachable instructions if `reachable_only`),
+    or creates a contract from init code it wrote to memory that holds
+    it.
     """
-    if _holds_selfdestruct(code):
+    if _holds_selfdestruct(code, reachable_only=reachable_only):
         return True
     return any(_holds_selfdestruct(run) for run in _created_code(code))
 
@@ -236,7 +285,13 @@ def may_run_selfdestruct(tx: Transaction, pre: "Alloc | None") -> bool:
         for account in pre.root.values()
         if account is not None
     ]
-    if any(runs_selfdestruct(code) for code in codes):
+    # Dead code can still become init code when some account copies code
+    # and creates from it, so it is skipped only when none does.
+    reachable_only = not any(_creates_from_code(code) for code in codes)
+    if any(
+        runs_selfdestruct(code, reachable_only=reachable_only)
+        for code in codes
+    ):
         return True
     if not _holds_selfdestruct(bytes(tx.data)):
         return False

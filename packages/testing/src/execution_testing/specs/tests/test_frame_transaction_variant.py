@@ -296,6 +296,49 @@ def test_may_run_selfdestruct_from_calldata_through_caller(
     assert may_run_selfdestruct(tx, pre) is expected
 
 
+@pytest.mark.parametrize(
+    "code,expected",
+    [
+        pytest.param(bytes([0xE6, 0xFF, 0x00]), False, id="dupn_immediate"),
+        pytest.param(bytes([0xE7, 0xFF, 0x00]), False, id="swapn_immediate"),
+        pytest.param(
+            bytes([0xE8, 0xFF, 0x00]), False, id="exchange_immediate"
+        ),
+        pytest.param(bytes([0x00, 0xFF]), False, id="after_stop"),
+        pytest.param(bytes([0xF3, 0x60, 0xFF]), False, id="after_return"),
+        pytest.param(bytes([0x00, 0x5B, 0xFF]), True, id="after_jumpdest"),
+        pytest.param(bytes([0x60, 0x00, 0xFF]), True, id="reachable"),
+    ],
+)
+def test_may_run_selfdestruct_reachable_code(
+    code: bytes, expected: bool
+) -> None:
+    """
+    Read immediates as data, and skip code after a terminating
+    instruction until the next `JUMPDEST`.
+    """
+    pre = Alloc({Address(0x1000): Account(code=code)})
+    tx = Transaction(to=Address(0x1000))
+    assert may_run_selfdestruct(tx, pre) is expected
+
+
+def test_may_run_selfdestruct_dead_code_copied_into_init_code() -> None:
+    """
+    Keep dead code when some account copies code and creates from it,
+    since the copied bytes may become init code.
+    """
+    pre = Alloc(
+        {
+            Address(0x1000): Account(code=bytes([0x00, 0xFF])),
+            Address(0x2000): Account(
+                code=Op.EXTCODECOPY(0x1000, 0, 0, 2) + Op.CREATE(0, 0, 2)
+            ),
+        }
+    )
+    tx = Transaction(to=Address(0x2000))
+    assert may_run_selfdestruct(tx, pre) is True
+
+
 def test_frame_transaction_variant_skips_selfdestruct() -> None:
     """A test whose contract runs `SELFDESTRUCT` gets no frame variant."""
     contract = Address(0x1000)
