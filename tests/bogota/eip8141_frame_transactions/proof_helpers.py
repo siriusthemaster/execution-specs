@@ -28,12 +28,6 @@ from .spec import Spec
 DIGEST = Hash(b"\x01" * 32)
 """Explicit `msg` signed by the proofs of explicit-digest claims."""
 
-SIG_HASH = Op.TXPARAM(Spec.TXPARAM_SIG_HASH)
-"""Push the canonical signature hash."""
-
-SIG_HASH_LAST32 = Op.TXPARAM(Spec.TXPARAM_SIG_HASH_LAST32)
-"""Push the last 32 bytes of the 40-byte signature hash."""
-
 ClaimField = int | Bytecode | bytes
 """
 A claim's `key` or `msg`: an integer or code is one 32-byte word, and
@@ -60,9 +54,9 @@ def write_claim(
     Return code writing the claim `k || m || key || msg` to memory from
     offset zero, the claim's length, and the memory size the code leaves.
 
-    A `msg` left unset is the signature hash of `msg_length` bytes, as
-    `TXPARAM` reads it: the 40-byte hash is the canonical one with the
-    last 32 bytes written eight bytes in. The code writes each field
+    A `msg` left unset is `msg_length` zero bytes, which `HASCLAIM`
+    resolves to the signature hash of that length, as a proof frame's
+    claim does. The code writes each field
     after the one before, in whole words, so the claim is exact however
     memory was used before. The memory sizes it declares, for the gas a
     test budgets, assume that memory starts empty.
@@ -106,9 +100,9 @@ def write_claim(
     store_field(key_start, key, key_bytes)
     if msg is None:
         assert msg_length in (32, Spec.WIDE_SIG_HASH_LENGTH), msg_length
-        store(msg_start, SIG_HASH)
+        store(msg_start, 0)
         if msg_length == Spec.WIDE_SIG_HASH_LENGTH:
-            store(msg_start + 8, SIG_HASH_LAST32)
+            store(msg_start + 8, 0)
     else:
         store_field(msg_start, msg, msg_bytes)
     return code, length, memory_size

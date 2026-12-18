@@ -15,6 +15,7 @@ from ethereum_types.numeric import U256, Uint
 
 from ethereum.utils.numeric import ceil32
 
+from ...exceptions import InvalidFrameError
 from ...fork_types import ExecutionGas
 from ...transactions.frame_transaction import (
     APPROVE_SCOPE_MASK,
@@ -23,7 +24,9 @@ from ...transactions.frame_transaction import (
     MIN_CLAIM_FIELD_LENGTH,
     FrameFlag,
     FrameMode,
+    claim_length,
     proves_claim,
+    resolve_claim,
     resolve_frame_target,
 )
 from ...vm.memory import buffer_read, memory_read_bytes, memory_write
@@ -45,11 +48,9 @@ class TransactionParameter(UintEnum):
     MAX_PRIORITY_FEE_PER_GAS = Uint(0x03)
     MAX_FEE = Uint(0x04)
     BLOB_COUNT = Uint(0x07)
-    SIG_HASH = Uint(0x08)
     FRAME_COUNT = Uint(0x09)
     CURRENT_FRAME_INDEX = Uint(0x0A)
     STATE_GAS_LEFT = Uint(0x0B)
-    SIG_HASH_LAST32 = Uint(0x10)
 
 
 @final
@@ -159,10 +160,6 @@ def txparam(evm: Evm) -> None:
         value = U256(tx.fees.max_fee)
     elif param == TransactionParameter.BLOB_COUNT:
         value = U256(len(tx.blob_versioned_hashes))
-    elif param == TransactionParameter.SIG_HASH:
-        # The canonical signature hash: the first 32 bytes of the 40-byte
-        # signature hash.
-        value = U256.from_be_bytes(frame_context.signature_hash_40[:32])
     elif param == TransactionParameter.FRAME_COUNT:
         value = U256(len(tx.frames))
     elif param == TransactionParameter.CURRENT_FRAME_INDEX:
@@ -170,10 +167,6 @@ def txparam(evm: Evm) -> None:
     elif param == TransactionParameter.STATE_GAS_LEFT:
         # State gas remaining in the executing frame's pool.
         value = U256(frame_context.state_gas_left)
-    elif param == TransactionParameter.SIG_HASH_LAST32:
-        # The last 32 bytes of the 40-byte signature hash, which overlap
-        # the canonical signature hash in all but its first eight bytes.
-        value = U256.from_be_bytes(frame_context.signature_hash_40[8:40])
     else:
         raise InvalidParameter("undefined TXPARAM parameter")
 
@@ -351,10 +344,12 @@ def hasclaim(evm: Evm) -> None:
     the verifier operand, the claim held in the memory slice given by the
     offset and length operands, and 0 otherwise.
 
-    The slice is compared byte for byte, both length bytes included, with
-    the resolved claims of the transaction's proof frames (see
-    `proves_claim`): a zero message in memory is literal, not a stand-in
-    for the signature hash. The verifier is compared as a whole word, so a
+    The slice must be exactly one encoded claim (see `claim_length`). It is
+    resolved as a proof frame's claim is (see `resolve_claim`), so a zero
+    message of 32 or 40 bytes in memory stands for the signature hash of
+    that length, and then compared byte for byte, both length bytes
+    included, with the resolved claims of the transaction's proof frames
+    (see `proves_claim`). The verifier is compared as a whole word, so a
     verifier with any of its upper 12 bytes set matches no claim. A
     transaction is valid only if every claim holds, so 1 means that the
     verifier accepted a proof of the claim.
@@ -391,13 +386,18 @@ def hasclaim(evm: Evm) -> None:
     evm.memory += b"\x00" * extend_memory.expand_by
     found = False
     if reads_claim:
-        claim = Bytes(memory_read_bytes(evm.memory, offset, length))
-        found = proves_claim(
-            frame_context.tx,
-            frame_context.signature_hash_40,
-            verifier.to_be_bytes32(),
-            claim,
-        )
+        slice_ = Bytes(memory_read_bytes(evm.memory, offset, length))
+        try:
+            is_one_claim = claim_length(slice_) == len(slice_)
+        except InvalidFrameError:
+            is_one_claim = False
+        if is_one_claim:
+            found = proves_claim(
+                frame_context.tx,
+                frame_context.signature_hash_40,
+                verifier.to_be_bytes32(),
+                resolve_claim(slice_, frame_context.signature_hash_40),
+            )
     push(evm.stack, U256(1) if found else U256(0))
 
     # PROGRAM COUNTER

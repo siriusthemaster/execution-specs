@@ -37,9 +37,8 @@ from .proof_helpers import (
     DIGEST,
     LEANSPHINCS_KEY,
     LEANSPHINCS_PUBLIC_KEY,
-    SIG_HASH,
-    SIG_HASH_LAST32,
     has_claim,
+    write_claim,
 )
 from .spec import Spec, ref_spec_8141
 
@@ -89,10 +88,10 @@ def explicit_claim(verifier: Address, key: Hash = KEY) -> Bytecode:
 @pytest.mark.parametrize(
     "verifier,key,msg,proven",
     [
-        # The sender's secp256k1 claim over the canonical signature hash.
+        # The sender's secp256k1 claim over the canonical signature hash,
+        # which a zero `msg` in memory stands for.
         pytest.param("secp256k1", "sender", "sig_hash", True),
-        pytest.param("secp256k1", "sender", "zero", False),
-        pytest.param("secp256k1", "sender", "sig_hash_other_bit", False),
+        pytest.param("secp256k1", "sender", "one", False),
         pytest.param("secp256k1", "sender_other_bit", "sig_hash", False),
         pytest.param("secp256k1", "sender_bit_160", "sig_hash", False),
         pytest.param("secp256k1_other_bit", "sender", "sig_hash", False),
@@ -101,7 +100,6 @@ def explicit_claim(verifier: Address, key: Hash = KEY) -> Bytecode:
         # A claim over an explicit digest under a contract verifier.
         pytest.param("contract", "key", "digest", True),
         pytest.param("contract", "key", "digest_other_bit", False),
-        pytest.param("contract", "key", "zero", False),
         pytest.param("contract", "key", "sig_hash", False),
         pytest.param("key", "contract", "digest", False),
         pytest.param("contract", "digest", "key", False),
@@ -128,9 +126,10 @@ def test_hasclaim_operands(
     the verifier, key and `msg` of one proof frame's claim, in that order,
     give 1.
 
-    The verifier is compared as a whole word and the claim byte for byte,
-    a zero `msg` in memory is the digest zero, and a claim is found under
-    the verifier that accepted it and no other.
+    The verifier is compared as a whole word and the claim byte for byte
+    once resolved: a zero `msg` in memory stands for the signature hash,
+    as in a proof frame, and a claim is found under the verifier that
+    accepted it and no other.
     """
     sender = pre.fund_eoa()
     other = pre.fund_eoa(amount=0)
@@ -149,11 +148,10 @@ def test_hasclaim_operands(
         "sender_bit_160": sender_word | 1 << 160,
         "other": int.from_bytes(other, "big"),
         "key": int.from_bytes(KEY, "big"),
-        "sig_hash": SIG_HASH,
-        "sig_hash_other_bit": Op.XOR(SIG_HASH, 1),
+        "sig_hash": 0,
+        "one": 1,
         "digest": digest,
         "digest_other_bit": digest ^ 1,
-        "zero": 0,
     }
     storage = Storage()
     code = (
@@ -183,6 +181,59 @@ def test_hasclaim_operands(
         tx=tx,
         post={recorder: Account(storage=storage)},
     )
+
+
+@pytest.mark.parametrize(
+    "extra_bytes,proven",
+    [
+        pytest.param(0, True, id="exact_claim"),
+        pytest.param(1, False, id="one_trailing_byte"),
+        pytest.param(32, False, id="trailing_word"),
+    ],
+)
+def test_hasclaim_slice_is_one_claim(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    extra_bytes: int,
+    proven: bool,
+) -> None:
+    """
+    Test for a proven claim through a slice that holds it and then more
+    bytes: the slice must be exactly one encoded claim, so the claim it
+    begins with is not found.
+    """
+    sender = pre.fund_eoa()
+    verifier = pre.deploy_contract(code=Op.STOP)
+    claim_code, length, memory_size = write_claim(KEY, DIGEST)
+    slice_length = length + extra_bytes
+    new_memory_size = max(memory_size, (slice_length + 31) // 32 * 32)
+    storage = Storage()
+    code = (
+        claim_code
+        + Op.SSTORE(
+            storage.store_next(int(proven), "proven"),
+            Op.HASCLAIM(
+                verifier,
+                0,
+                slice_length,
+                data_size=slice_length,
+                old_memory_size=memory_size,
+                new_memory_size=new_memory_size,
+            ),
+        )
+        + Op.STOP
+    )
+    recorder = pre.deploy_contract(code=code, storage=storage.canary())
+    tx = Transaction(
+        sender=sender,
+        frames=[
+            Frame.proof(sender),
+            contract_claim(verifier),
+            Frame.verify(),
+            Frame.sender(target=recorder),
+        ],
+    )
+    state_test(pre=pre, tx=tx, post={recorder: Account(storage=storage)})
 
 
 def test_hasclaim_leansphincs_key(
@@ -246,13 +297,10 @@ MAX_MSG = b"\x0d" * Spec.MAX_CLAIM_FIELD_LENGTH
     "key,msg,msg_length,proven",
     [
         # The 40-byte signature hash, which a zero 40-byte `msg` stands
-        # for, as `TXPARAM` reads it.
+        # for in memory as in a proof frame.
         pytest.param(KEY, None, 40, True, id="wide_sig_hash"),
-        pytest.param(KEY, bytes(40), 40, False, id="wide_sig_hash_as_zero"),
+        pytest.param(KEY, bytes(40), 40, True, id="wide_sig_hash_as_zero"),
         pytest.param(KEY, None, 32, False, id="wide_sig_hash_first_32"),
-        pytest.param(
-            KEY, SIG_HASH_LAST32, 32, False, id="wide_sig_hash_last_32"
-        ),
         # A 40-byte `msg` that is not zero.
         pytest.param(KEY, WIDE_DIGEST, 40, True, id="wide_digest"),
         pytest.param(KEY, DIGEST, 32, False, id="wide_digest_first_32"),
@@ -292,7 +340,7 @@ def test_hasclaim_claim_forms(
     and all of its bytes match a resolved claim.
 
     A zero `msg` of 32 or 40 bytes resolves to the signature hash of that
-    length, so code testing for it writes the hash, and a zero `msg` of
+    length, in a proof frame and in memory alike, and a zero `msg` of
     another length is literal.
     """
     sender = pre.fund_eoa()
@@ -477,7 +525,7 @@ def test_hasclaim_without_proof_frames(
         )
         + Op.SSTORE(
             storage.store_next(0, "sender_claim"),
-            has_claim(Spec.SECP256K1_VERIFIER, sender, SIG_HASH),
+            has_claim(Spec.SECP256K1_VERIFIER, sender),
         )
         + Op.SSTORE(storage.store_next(0, "zero_words"), Op.HASCLAIM(0, 0, 0))
         + Op.STOP
