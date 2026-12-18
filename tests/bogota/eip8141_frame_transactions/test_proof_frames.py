@@ -42,6 +42,9 @@ from execution_testing import (
 )
 from execution_testing.base_types import HexNumber
 
+from tests.bogota.eip8151_account_code_restricted_ecrecover.spec import (
+    Spec as VouchSpec,
+)
 from tests.frontier.precompiles.spec import Spec as EcrecoverSpec
 
 from .helpers import APPROVE_ALL
@@ -1572,10 +1575,18 @@ def test_pure_context_staticcall(
     expect_outcome(state_test, pre, fork, sender, target, tx, valid)
 
 
+STATE_READING_PRECOMPILES = (EcrecoverSpec.ECRECOVER, VouchSpec.VOUCH)
+"""
+The active precompiles that read or write transaction state, which a
+pure-context `STATICCALL` halts on: `ecrecover` reads the recovered
+account, and `VOUCH` (EIP-8151) the transaction's vouched signatures.
+"""
+
+
 @pytest.mark.with_all_precompiles(
     marks=lambda precompile: (
         [pytest.mark.exception_test]
-        if precompile == EcrecoverSpec.ECRECOVER
+        if precompile in STATE_READING_PRECOMPILES
         else []
     )
 )
@@ -1587,13 +1598,13 @@ def test_pure_context_staticcall_to_each_precompile(
 ) -> None:
     """
     Admit a `STATICCALL` from a contract verifier to every active
-    precompile but `ecrecover`, the only one that reads state. The call
-    passes no input and the verifier ignores its result, so the claim
-    fails only when the instruction itself halts.
+    precompile but those in `STATE_READING_PRECOMPILES`, which halt it.
+    The call passes no input and the verifier ignores its result, so the
+    claim fails only when the instruction itself halts.
     """
     sender = pre.fund_eoa()
     target = body_target(pre)
-    valid = precompile != EcrecoverSpec.ECRECOVER
+    valid = precompile not in STATE_READING_PRECOMPILES
     code = Op.POP(Op.STATICCALL(gas=50_000, address=precompile)) + Op.STOP
     verifier = accepting_verifier(pre, code)
     tx = proving_tx(
