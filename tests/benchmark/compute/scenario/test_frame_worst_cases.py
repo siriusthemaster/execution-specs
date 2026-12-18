@@ -18,6 +18,7 @@ from execution_testing import (
     BenchmarkTestFiller,
     Bytecode,
     Environment,
+    ExtCallGenerator,
     Fork,
     Frame,
     FrameOutcome,
@@ -29,11 +30,15 @@ from execution_testing import (
     Transaction,
 )
 
+from tests.benchmark.helper.loops import looped_opcode_count
 from tests.benchmark.helper.transactions import (
     even_transaction_gas,
 )
 from tests.bogota.eip8141_frame_transactions.helpers import APPROVE_ALL
-from tests.bogota.eip8141_frame_transactions.proof_helpers import DIGEST
+from tests.bogota.eip8141_frame_transactions.proof_helpers import (
+    DIGEST,
+    write_claim,
+)
 from tests.bogota.eip8141_frame_transactions.spec import Spec, ref_spec_8141
 
 REFERENCE_SPEC_GIT_PATH = ref_spec_8141.git_path
@@ -712,4 +717,84 @@ def test_rolled_back_state_growth(
         tx=lambda: Transaction(
             sender=sender, nonce=1, frames=frames(frames_used)
         ),
+    )
+
+
+@pytest.mark.repricing
+@pytest.mark.parametrize("envelope_bytes", [0, 128 * 1024])
+def test_signature_hash_claims(
+    benchmark_test: BenchmarkTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    gas_benchmark_value: int,
+    tx_gas_limit: int,
+    envelope_bytes: int,
+) -> None:
+    """
+    Fill a block with `HASCLAIM` of the sender's secp256k1 claim over the
+    signature hash, behind an envelope of `envelope_bytes`.
+
+    The claim in memory has a zero `msg`, which `HASCLAIM` resolves to the
+    signature hash, and the sender's proof frame proves it, so each call
+    finds the claim. The price ignores the envelope, so a client deriving
+    the hash per call pays its length per call; the empty envelope is the
+    control.
+    """
+    sender = pre.fund_eoa()
+    claim_code, length, memory_size = write_claim(sender)
+    # Stack neutral: a block left holding its result would overflow the
+    # stack while pushing the next block's three operands.
+    attack = Op.POP(
+        Op.HASCLAIM(
+            Spec.SECP256K1_VERIFIER,
+            0,
+            length,
+            data_size=length,
+            old_memory_size=memory_size,
+            new_memory_size=memory_size,
+        )
+    )
+    reader = ExtCallGenerator(
+        setup=claim_code, attack_block=attack
+    ).deploy_contracts(pre=pre, fork=fork)
+
+    def frames(frame_gas: int) -> List[Frame]:
+        return [
+            Frame.proof(sender),
+            Frame.verify(),
+            # The signature hash commits to the envelope as frame data.
+            Frame.default(
+                target=reader,
+                gas_limit=frame_gas,
+                state_gas_limit=0,
+                data=b"\xff" * envelope_bytes,
+                outcome=FrameOutcome.HALT,
+            ),
+        ]
+
+    # Only the frame budget grows, so one probe large enough for the
+    # execution dimension to bind measures the fixed overhead.
+    payload_gas = even_transaction_gas(gas_benchmark_value, tx_gas_limit)
+    probe_gas = payload_gas // 2
+    probe = Transaction(
+        sender=sender,
+        nonce=0,
+        frames=frames(probe_gas),
+    ).resolve_frames(fork, pin_total_gas=False)
+    overhead = probe.frame_settlement(fork).execution_gas - probe_gas
+    frame_gas = payload_gas - overhead
+    if frame_gas <= 0:
+        pytest.skip("the envelope alone exceeds the benchmark gas value")
+    copies = gas_benchmark_value // payload_gas
+
+    benchmark_test(
+        pre=pre,
+        target_opcode=Op.HASCLAIM,
+        tx=Transaction(
+            sender=sender,
+            nonce=0,
+            frames=frames(frame_gas),
+        ),
+        expected_opcode_count=copies
+        * looped_opcode_count(Op.HASCLAIM, attack, frame_gas, fork),
     )
