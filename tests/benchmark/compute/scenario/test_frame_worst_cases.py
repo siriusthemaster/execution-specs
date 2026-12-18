@@ -837,21 +837,31 @@ def test_signature_hash_claims(
 
 
 @pytest.mark.repricing
-def test_longest_claim_misses(
+@pytest.mark.parametrize(
+    "found_in_last_frame",
+    [
+        pytest.param(False, id="miss"),
+        pytest.param(True, id="hit_in_last_frame"),
+    ],
+)
+def test_longest_claim_across_proof_frames(
     benchmark_test: BenchmarkTestFiller,
     pre: Alloc,
     fork: Fork,
     gas_benchmark_value: int,
     tx_gas_limit: int,
+    found_in_last_frame: bool,
 ) -> None:
     """
-    Fill a block with `HASCLAIM` of a 130-byte claim that no proof frame
-    proves, while the transaction carries as many proof frames as it may.
+    Fill a block with `HASCLAIM` of a 130-byte claim while the
+    transaction carries as many proof frames as it may.
 
-    Every proof frame but the sender's proves one 130-byte claim under
-    one contract verifier, and the claim tested differs from it only in
-    its last byte, so each call matches the verifier and compares the
-    claim in full with every proof frame before it finds no match.
+    Every proof frame but the sender's proves a 130-byte claim under one
+    contract verifier that differs from the claim tested only in its last
+    byte, so each call matches the verifier and compares the claim in
+    full with each of them. With `found_in_last_frame`, the last proof
+    frame proves the claim tested, so each call finds it only there;
+    otherwise each call finds no match.
     """
     sender = pre.fund_eoa()
     verifier = pre.deploy_contract(code=Op.STOP)
@@ -868,6 +878,14 @@ def test_longest_claim_misses(
         )
         for _ in range(Spec.MAX_FRAMES - 3)
     ]
+    if found_in_last_frame:
+        contract_proofs[-1] = Frame.proof(
+            key=LONGEST_CLAIM_FIELD,
+            msg=LONGEST_CLAIM_FIELD,
+            proof=b"",
+            target=verifier,
+            gas_limit=10_000,
+        )
     claim_code, length, memory_size = write_claim(
         LONGEST_CLAIM_FIELD, LONGEST_CLAIM_FIELD
     )
