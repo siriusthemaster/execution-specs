@@ -15,6 +15,7 @@ own post-state assertions unchanged.
 through `convert_to_frame_transaction_variant` first.
 """
 
+import functools
 from typing import TYPE_CHECKING, Any, Dict, List, Sequence, Set, Type
 
 import pytest
@@ -121,6 +122,37 @@ JUMPDEST_OPCODE = 0x5B
 TERMINATING_OPCODES = {0x00, 0x56, 0xF3, 0xFD, 0xFE, 0xFF}
 ONE_BYTE_IMMEDIATE_OPCODES = {0xE6, 0xE7, 0xE8}
 MEMORY_REPLAY_LIMIT = 0x10000
+JUMP_OPCODES = {0x56, 0x57}
+PUSH_OPCODES = range(0x5F, 0x80)
+DETERMINISTIC_FACTORY = bytes.fromhex(
+    "4e59b44847b379578588920ca78fbf26c0b4956c"
+)
+"""
+The deterministic deployment factory, present in every pre-state, which
+takes a 32-byte salt and then the init code as calldata.
+"""
+DETERMINISTIC_FACTORY_SALT_SIZE = 32
+
+
+@functools.lru_cache(maxsize=None)
+def _stack_table() -> Dict[int, tuple[int, int]]:
+    """
+    Return the (popped, pushed) stack item counts of each opcode whose
+    stack use is fixed, keyed by its first byte.
+    """
+    # Imported here: the package imports this module while it loads.
+    from execution_testing.vm import Op
+
+    table: Dict[int, tuple[int, int]] = {}
+    for name in dir(Op):
+        op = getattr(Op, name)
+        if name.isupper() and hasattr(op, "popped_stack_items"):
+            code = bytes(op)
+            if len(code) >= 1 and not getattr(op, "unchecked_stack", False):
+                table.setdefault(
+                    code[0], (op.popped_stack_items, op.pushed_stack_items)
+                )
+    return table
 
 
 def _immediate_size(opcode: int) -> int:
@@ -151,11 +183,30 @@ def _instructions(code: bytes) -> List[tuple[int, bytes]]:
 def _reachable_instructions(code: bytes) -> List[tuple[int, bytes]]:
     """
     Return the instructions of `code` that execution can reach: after a
-    terminating instruction, none until the next `JUMPDEST`.
+    terminating instruction, none until the next `JUMPDEST`, and none
+    after an instruction that underflows the stack in the straight-line
+    start of the code, which halts every call of it.
     """
-    reachable = []
+    reachable: List[tuple[int, bytes]] = []
     dead = False
+    stack = _stack_table()
+    height: int | None = 0
     for opcode, data in _instructions(code):
+        if dead:
+            height = None
+        if height is not None:
+            # A jump target's stack height is not known statically.
+            if (
+                opcode in JUMP_OPCODES
+                or opcode == JUMPDEST_OPCODE
+                or opcode not in stack
+            ):
+                height = None
+            else:
+                popped, pushed = stack[opcode]
+                if height < popped:
+                    return reachable
+                height += pushed - popped
         if opcode == JUMPDEST_OPCODE:
             dead = False
         if not dead:
@@ -204,8 +255,9 @@ def _memory_runs(memory: Dict[int, int]) -> List[bytes]:
 
 def _created_code(code: bytes) -> List[bytes]:
     """
-    Replay the constant memory writes of `code` and return the written
-    memory, run by run, as it stands at each `CREATE` or `CREATE2`.
+    Replay the constant memory writes of `code` and return the init code
+    of each `CREATE` or `CREATE2`: the memory its offset and size select
+    when both are pushed constants, else the written memory, run by run.
 
     Tests write init code to memory as `PUSH value, PUSH offset, MSTORE`,
     with an `OR` before the offset for a final partial chunk
@@ -216,6 +268,23 @@ def _created_code(code: bytes) -> List[bytes]:
     instructions = _instructions(code)
     for index, (opcode, _) in enumerate(instructions):
         if opcode in CREATE_OPCODES:
+            # The value, offset and size operands are pushed last to
+            # first, so `PUSH size, PUSH offset, PUSH value` precede the
+            # instruction for both CREATE and CREATE2.
+            operands = instructions[index - 3 : index] if index >= 3 else []
+            if len(operands) == 3 and all(
+                op in PUSH_OPCODES for op, _ in operands
+            ):
+                size = int.from_bytes(operands[0][1] or b"\x00", "big")
+                offset = int.from_bytes(operands[1][1] or b"\x00", "big")
+                if size <= MEMORY_REPLAY_LIMIT:
+                    created.append(
+                        bytes(
+                            memory.get(offset + position, 0)
+                            for position in range(size)
+                        )
+                    )
+                    continue
             created.extend(_memory_runs(memory))
             continue
         if opcode != MSTORE_OPCODE or index < 2:
@@ -293,14 +362,25 @@ def may_run_selfdestruct(tx: Transaction, pre: "Alloc | None") -> bool:
         for code in codes
     ):
         return True
-    if not _holds_selfdestruct(bytes(tx.data)):
+    data = bytes(tx.data)
+    if not _holds_selfdestruct(data):
+        return False
+    target = None if tx.to is None else bytes(tx.to)
+    # Called directly, the deterministic factory creates from the calldata
+    # after its salt, so a salt holding 0xFF creates nothing that does.
+    if (
+        target == DETERMINISTIC_FACTORY
+        and not _holds_selfdestruct(data[DETERMINISTIC_FACTORY_SALT_SIZE:])
+        and not any(
+            _pushes_address(code, DETERMINISTIC_FACTORY) for code in codes
+        )
+    ):
         return False
     creators = [
         bytes(address)
         for address, account in pre.root.items()
         if account is not None and _creates_from_calldata(bytes(account.code))
     ]
-    target = None if tx.to is None else bytes(tx.to)
     return any(
         creator == target
         or any(_pushes_address(code, creator) for code in codes)

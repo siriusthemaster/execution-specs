@@ -339,6 +339,92 @@ def test_may_run_selfdestruct_dead_code_copied_into_init_code() -> None:
     assert may_run_selfdestruct(tx, pre) is True
 
 
+@pytest.mark.parametrize(
+    "create,expected",
+    [
+        pytest.param(Op.CREATE(0, 0, 32), False, id="size_skips_written_ff"),
+        pytest.param(Op.CREATE(0, 0, 64), True, id="size_covers_written_ff"),
+        pytest.param(Op.CREATE(0, 32, 1), True, id="offset_selects_ff"),
+        pytest.param(
+            Op.CREATE(0, 0, Op.CALLDATASIZE), True, id="size_not_constant"
+        ),
+    ],
+)
+def test_may_run_selfdestruct_created_code_bounds(
+    create: Bytecode, expected: bool
+) -> None:
+    """
+    Read a `CREATE`'s init code from the memory its constant offset and
+    size select, and from all written memory when either is computed.
+    """
+    code = Op.MSTORE(32, 2**256 - 1) + create
+    pre = Alloc({Address(0x1000): Account(code=code)})
+    tx = Transaction(to=Address(0x1000))
+    assert may_run_selfdestruct(tx, pre) is expected
+
+
+DETERMINISTIC_FACTORY_ADDRESS = Address(
+    0x4E59B44847B379578588920CA78FBF26C0B4956C
+)
+"""The deterministic deployment factory, called with a salt first."""
+
+
+@pytest.mark.parametrize(
+    "data,caller_names_factory,expected",
+    [
+        pytest.param(b"\xff" * 32, False, False, id="ff_only_in_salt"),
+        pytest.param(
+            bytes(32) + bytes(SELFDESTRUCT_INITCODE),
+            False,
+            True,
+            id="init_code_holds_selfdestruct",
+        ),
+        pytest.param(b"\xff" * 32, True, True, id="factory_also_named"),
+    ],
+)
+def test_may_run_selfdestruct_deterministic_factory_salt(
+    data: bytes, caller_names_factory: bool, expected: bool
+) -> None:
+    """
+    Skip the salt of calldata sent straight to the deterministic factory,
+    unless another account's code names the factory and may forward it
+    other calldata.
+    """
+    factory_code = Op.CALLDATACOPY(
+        0, 32, Op.SUB(Op.CALLDATASIZE, 32)
+    ) + Op.CREATE2(0, 0, Op.SUB(Op.CALLDATASIZE, 32), Op.CALLDATALOAD(0))
+    accounts: Dict[Address, Account | None] = {
+        DETERMINISTIC_FACTORY_ADDRESS: Account(code=factory_code)
+    }
+    if caller_names_factory:
+        accounts[Address(0x2000)] = Account(
+            code=Op.CALL(address=DETERMINISTIC_FACTORY_ADDRESS)
+        )
+    tx = Transaction(to=DETERMINISTIC_FACTORY_ADDRESS, data=data)
+    assert may_run_selfdestruct(tx, Alloc(accounts)) is expected
+
+
+@pytest.mark.parametrize(
+    "code,expected",
+    [
+        pytest.param(bytes([0x40, 0xFF]), False, id="underflow_first"),
+        pytest.param(bytes([0x5F, 0x40, 0xFF]), True, id="enough_stack"),
+        pytest.param(bytes([0x5B, 0x40, 0xFF]), True, id="behind_jumpdest"),
+    ],
+)
+def test_may_run_selfdestruct_straight_line_underflow(
+    code: bytes, expected: bool
+) -> None:
+    """
+    Treat code after a stack underflow in the straight-line start of the
+    code as unreachable, but not code behind a `JUMPDEST`, whose stack
+    height is not known.
+    """
+    pre = Alloc({Address(0x1000): Account(code=code)})
+    tx = Transaction(to=Address(0x1000))
+    assert may_run_selfdestruct(tx, pre) is expected
+
+
 def test_frame_transaction_variant_skips_selfdestruct() -> None:
     """A test whose contract runs `SELFDESTRUCT` gets no frame variant."""
     contract = Address(0x1000)
