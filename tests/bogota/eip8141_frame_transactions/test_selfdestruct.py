@@ -24,10 +24,13 @@ from execution_testing import (
     Fork,
     Frame,
     FrameOutcome,
+    Initcode,
     Op,
     StateTestFiller,
     Transaction,
+    compute_create_address,
 )
+from execution_testing import Macros as Om
 
 from .spec import Spec, ref_spec_8141
 
@@ -240,3 +243,128 @@ def test_selfdestruct_outside_frame_transaction(
             beneficiary: Account(balance=DESTRUCTED_BALANCE),
         },
     )
+
+
+SLOT_CREATED = 0
+"""The address `CREATE` returns."""
+
+SLOT_CALL_SUCCESS = 1
+"""The success flag of the call to the created contract."""
+
+SLOT_CODE_SIZE = 2
+"""The created contract's code size after that call."""
+
+
+@pytest.mark.parametrize(
+    "in_initcode",
+    [
+        pytest.param(False, id="runtime_code"),
+        pytest.param(True, id="initcode"),
+    ],
+)
+def test_selfdestruct_of_contract_created_in_transaction(
+    state_test: StateTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    in_initcode: bool,
+) -> None:
+    """
+    Create a contract in a default frame and run `SELFDESTRUCT` in it in
+    the same transaction, the case [EIP-6780] still deletes outside frame
+    transactions: the instruction reverts its call frame, so the contract
+    is not deleted and keeps its balance.
+
+    With `SELFDESTRUCT` in the runtime code, the contract is created and a
+    later call to it fails. With `SELFDESTRUCT` in the initcode, the
+    creation itself reverts, so no contract exists and the endowment stays
+    with the factory.
+
+    [EIP-6780]: https://eips.ethereum.org/EIPS/eip-6780
+    """
+    beneficiary = pre.deploy_contract(Op.STOP)
+    selfdestruct = Op.SELFDESTRUCT(beneficiary)
+    initcode = (
+        Bytecode(selfdestruct)
+        if in_initcode
+        else Initcode(deploy_code=selfdestruct)
+    )
+    initcode_bytes = bytes(initcode)
+    factory_code = (
+        Om.MSTORE(initcode_bytes, 0)
+        + Op.SSTORE(
+            SLOT_CREATED,
+            Op.CREATE(
+                value=DESTRUCTED_BALANCE,
+                offset=0,
+                size=len(initcode_bytes),
+            ),
+        )
+        + Op.SSTORE(
+            SLOT_CALL_SUCCESS,
+            Op.CALL(gas=NESTED_GAS, address=Op.SLOAD(SLOT_CREATED)),
+        )
+        + Op.SSTORE(SLOT_CODE_SIZE, Op.EXTCODESIZE(Op.SLOAD(SLOT_CREATED)))
+        + Op.STOP
+    )
+    factory = pre.deploy_contract(factory_code, balance=DESTRUCTED_BALANCE)
+    created = compute_create_address(address=factory, nonce=1)
+    sender = pre.fund_eoa()
+
+    slot_state_gas = Op.SSTORE(0, 1).state_cost(fork)
+    if in_initcode:
+        # `CREATE` charges the new account before the initcode runs and
+        # gives it back when the creation reverts; the only new slot is
+        # the call's success flag (a call to the zero address succeeds).
+        state_gas_limit = fork.create_state_gas() + slot_state_gas
+        state_gas = slot_state_gas
+    else:
+        # The new account with its code, the stored address and the
+        # stored code size: more than the default frame state budget.
+        state_gas = (
+            fork.create_state_gas(code_size=len(selfdestruct))
+            + 2 * slot_state_gas
+        )
+        state_gas_limit = state_gas
+
+    tx = Transaction(
+        sender=sender,
+        frames=[
+            Frame.verify(),
+            Frame.default(
+                target=factory,
+                pin_gas=False,
+                state_gas_limit=state_gas_limit,
+                state_gas_used=state_gas,
+            ),
+        ],
+    ).resolve_frames(fork)
+
+    if in_initcode:
+        post = {
+            factory: Account(
+                balance=DESTRUCTED_BALANCE,
+                storage={
+                    SLOT_CREATED: 0,
+                    SLOT_CALL_SUCCESS: 1,
+                    SLOT_CODE_SIZE: 0,
+                },
+            ),
+            created: Account.NONEXISTENT,
+            beneficiary: Account(balance=0),
+        }
+    else:
+        post = {
+            factory: Account(
+                balance=0,
+                storage={
+                    SLOT_CREATED: created,
+                    SLOT_CALL_SUCCESS: 0,
+                    SLOT_CODE_SIZE: len(selfdestruct),
+                },
+            ),
+            created: Account(
+                balance=DESTRUCTED_BALANCE, code=bytes(selfdestruct)
+            ),
+            beneficiary: Account(balance=0),
+        }
+    state_test(pre=pre, tx=tx, post=post)
