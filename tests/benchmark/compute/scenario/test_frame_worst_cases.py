@@ -720,8 +720,22 @@ def test_rolled_back_state_growth(
     )
 
 
+LONGEST_CLAIM_FIELD = b"\x01" * 64
+"""
+A 64-byte `key` or `msg`, the longest a claim field may be, so a claim
+of two such fields is the longest slice `HASCLAIM` reads (130 bytes).
+"""
+
+
 @pytest.mark.repricing
 @pytest.mark.parametrize("envelope_bytes", [0, 128 * 1024])
+@pytest.mark.parametrize(
+    "longest_claim",
+    [
+        pytest.param(False, id="signature_hash_claim_66_bytes"),
+        pytest.param(True, id="explicit_claim_130_bytes"),
+    ],
+)
 def test_signature_hash_claims(
     benchmark_test: BenchmarkTestFiller,
     pre: Alloc,
@@ -729,24 +743,46 @@ def test_signature_hash_claims(
     gas_benchmark_value: int,
     tx_gas_limit: int,
     envelope_bytes: int,
+    longest_claim: bool,
 ) -> None:
     """
-    Fill a block with `HASCLAIM` of the sender's secp256k1 claim over the
-    signature hash, behind an envelope of `envelope_bytes`.
+    Fill a block with `HASCLAIM` of a claim the transaction proves,
+    behind an envelope of `envelope_bytes`.
 
-    The claim in memory has a zero `msg`, which `HASCLAIM` resolves to the
-    signature hash, and the sender's proof frame proves it, so each call
-    finds the claim. The price ignores the envelope, so a client deriving
-    the hash per call pays its length per call; the empty envelope is the
-    control.
+    By default the claim is the sender's 66-byte secp256k1 claim with a
+    zero `msg`, which `HASCLAIM` resolves to the signature hash, so a
+    client deriving the hash per call pays the envelope's length per
+    call; the empty envelope is the control. With `longest_claim`, it is
+    instead a 130-byte claim of a 64-byte `key` and `msg`, the longest
+    slice `HASCLAIM` reads and charges per word, proven by a contract
+    verifier that accepts every claim. Either way each call finds the
+    claim.
     """
     sender = pre.fund_eoa()
-    claim_code, length, memory_size = write_claim(sender)
+    proofs = [Frame.proof(sender)]
+    if longest_claim:
+        verifier = pre.deploy_contract(code=Op.STOP)
+        proofs.append(
+            Frame.proof(
+                key=LONGEST_CLAIM_FIELD,
+                msg=LONGEST_CLAIM_FIELD,
+                proof=b"",
+                target=verifier,
+                gas_limit=100_000,
+            )
+        )
+        claim_code, length, memory_size = write_claim(
+            LONGEST_CLAIM_FIELD, LONGEST_CLAIM_FIELD
+        )
+        claim_verifier: int | Address = verifier
+    else:
+        claim_code, length, memory_size = write_claim(sender)
+        claim_verifier = Spec.SECP256K1_VERIFIER
     # Stack neutral: a block left holding its result would overflow the
     # stack while pushing the next block's three operands.
     attack = Op.POP(
         Op.HASCLAIM(
-            Spec.SECP256K1_VERIFIER,
+            claim_verifier,
             0,
             length,
             data_size=length,
@@ -760,7 +796,7 @@ def test_signature_hash_claims(
 
     def frames(frame_gas: int) -> List[Frame]:
         return [
-            Frame.proof(sender),
+            *proofs,
             Frame.verify(),
             # The signature hash commits to the envelope as frame data.
             Frame.default(
