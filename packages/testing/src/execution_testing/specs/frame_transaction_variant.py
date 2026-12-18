@@ -112,21 +112,118 @@ of thousands of skip lines.
 
 
 SELFDESTRUCT_OPCODE = 0xFF
+MSTORE_OPCODE = 0x52
+OR_OPCODE = 0x17
+CREATE_OPCODES = (0xF0, 0xF5)
+CALLDATACOPY_OPCODE = 0x37
+MEMORY_REPLAY_LIMIT = 0x10000
+
+
+def _instructions(code: bytes) -> List[tuple[int, bytes]]:
+    """Split `code` into (opcode, push data) pairs from its first byte."""
+    instructions = []
+    position = 0
+    while position < len(code):
+        opcode = code[position]
+        size = opcode - 0x5F if 0x60 <= opcode <= 0x7F else 0
+        instructions.append((opcode, code[position + 1 : position + 1 + size]))
+        position += 1 + size
+    return instructions
+
+
+def _holds_selfdestruct(code: bytes) -> bool:
+    """Check whether `code` holds a `SELFDESTRUCT` instruction."""
+    return any(
+        opcode == SELFDESTRUCT_OPCODE for opcode, _ in _instructions(code)
+    )
+
+
+def _memory_runs(memory: Dict[int, int]) -> List[bytes]:
+    """Return each run of consecutive written bytes in `memory`."""
+    runs: List[bytes] = []
+    run = bytearray()
+    previous = None
+    for position in sorted(memory):
+        if previous is not None and position != previous + 1:
+            runs.append(bytes(run))
+            run = bytearray()
+        run.append(memory[position])
+        previous = position
+    if run:
+        runs.append(bytes(run))
+    return runs
+
+
+def _created_code(code: bytes) -> List[bytes]:
+    """
+    Replay the constant memory writes of `code` and return the written
+    memory, run by run, as it stands at each `CREATE` or `CREATE2`.
+
+    Tests write init code to memory as `PUSH value, PUSH offset, MSTORE`,
+    with an `OR` before the offset for a final partial chunk
+    (`Om.MSTORE`); only writes of that shape are replayed.
+    """
+    memory: Dict[int, int] = {}
+    created: List[bytes] = []
+    instructions = _instructions(code)
+    for index, (opcode, _) in enumerate(instructions):
+        if opcode in CREATE_OPCODES:
+            created.extend(_memory_runs(memory))
+            continue
+        if opcode != MSTORE_OPCODE or index < 2:
+            continue
+        offset_op, offset_data = instructions[index - 1]
+        value_index = index - 2
+        if instructions[value_index][0] == OR_OPCODE and value_index > 0:
+            value_index -= 1
+        value_op, value_data = instructions[value_index]
+        if not (0x5F <= offset_op <= 0x7F and 0x5F <= value_op <= 0x7F):
+            continue
+        offset = int.from_bytes(offset_data, "big") if offset_data else 0
+        if offset > MEMORY_REPLAY_LIMIT:
+            continue
+        word = value_data.rjust(32, b"\x00")
+        for position, byte in enumerate(word):
+            memory[offset + position] = byte
+    return created
+
+
+def runs_selfdestruct(code: bytes) -> bool:
+    """
+    Check whether `code` may run `SELFDESTRUCT`: it holds the
+    instruction, or creates a contract from init code it wrote to memory
+    that holds it.
+    """
+    if _holds_selfdestruct(code):
+        return True
+    return any(_holds_selfdestruct(run) for run in _created_code(code))
+
+
+def _creates_from_calldata(code: bytes) -> bool:
+    """Check whether `code` copies calldata and creates a contract."""
+    opcodes = {opcode for opcode, _ in _instructions(code)}
+    return CALLDATACOPY_OPCODE in opcodes and any(
+        opcode in opcodes for opcode in CREATE_OPCODES
+    )
 
 
 def may_run_selfdestruct(tx: Transaction, pre: "Alloc | None") -> bool:
     """
     Check whether the transaction may run `SELFDESTRUCT`: an account's
-    code holds the instruction, or a `0xFF` byte anywhere in the code or
-    the calldata may become code that holds it, such as init code.
+    code may run it, or creates a contract from calldata whose init code
+    holds it.
     """
-    if SELFDESTRUCT_OPCODE in bytes(tx.data):
-        return True
     if pre is None:
         return False
-    return any(
-        account is not None and SELFDESTRUCT_OPCODE in bytes(account.code)
+    codes = [
+        bytes(account.code)
         for account in pre.root.values()
+        if account is not None
+    ]
+    if any(runs_selfdestruct(code) for code in codes):
+        return True
+    return _holds_selfdestruct(bytes(tx.data)) and any(
+        _creates_from_calldata(code) for code in codes
     )
 
 

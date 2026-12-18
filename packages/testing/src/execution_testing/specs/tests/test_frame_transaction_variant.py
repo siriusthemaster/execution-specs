@@ -16,9 +16,13 @@ from execution_testing.test_types import (
     Tip,
     Transaction,
 )
+from execution_testing.tools import Initcode
+from execution_testing.vm import Bytecode, Macros, Op
 
 from ..frame_transaction_variant import (
     convert_to_frame_transaction_variant,
+    may_run_selfdestruct,
+    runs_selfdestruct,
 )
 from ..state import StateTest
 
@@ -190,3 +194,84 @@ def test_frame_transaction_variant_keeps_gas_price(env: Environment) -> None:
     variant = convert_to_frame_transaction_variant(test)
 
     assert variant.tx.max_priority_fee_per_gas == tip
+
+
+SELFDESTRUCT_INITCODE = Initcode(deploy_code=Op.SELFDESTRUCT(Op.ADDRESS))
+"""Init code deploying a contract that runs `SELFDESTRUCT`."""
+
+
+@pytest.mark.parametrize(
+    "code,expected",
+    [
+        pytest.param(Op.SELFDESTRUCT(Op.ADDRESS), True, id="direct"),
+        pytest.param(Op.PUSH1[0xFF] + Op.POP, False, id="push1_data"),
+        pytest.param(Op.PUSH32[2**256 - 1] + Op.POP, False, id="push32_data"),
+        pytest.param(
+            Op.MSTORE(0, 2**256 - 1) + Op.RETURN(0, 32),
+            False,
+            id="stored_without_create",
+        ),
+        pytest.param(
+            Macros.MSTORE(SELFDESTRUCT_INITCODE, 0)
+            + Op.CREATE(0, 0, len(SELFDESTRUCT_INITCODE)),
+            True,
+            id="create_from_memory",
+        ),
+        pytest.param(
+            Macros.MSTORE(SELFDESTRUCT_INITCODE, 0)
+            + Op.MSTORE(0, 0)
+            + Op.CREATE(0, 0, len(SELFDESTRUCT_INITCODE)),
+            False,
+            id="init_code_overwritten_before_create",
+        ),
+        pytest.param(
+            Macros.MSTORE(SELFDESTRUCT_INITCODE, 0)
+            + Op.CREATE2(0, 0, len(SELFDESTRUCT_INITCODE), 0)
+            + Op.MSTORE(0, 0),
+            True,
+            id="create2_then_overwritten",
+        ),
+    ],
+)
+def test_runs_selfdestruct(code: Bytecode, expected: bool) -> None:
+    """Find `SELFDESTRUCT` in code and in init code it creates."""
+    assert runs_selfdestruct(bytes(code)) is expected
+
+
+@pytest.mark.parametrize(
+    "factory_code,expected",
+    [
+        pytest.param(
+            Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE)
+            + Op.CREATE(0, 0, Op.CALLDATASIZE),
+            True,
+            id="creates_from_calldata",
+        ),
+        pytest.param(
+            Op.CALLDATACOPY(0, 0, Op.CALLDATASIZE) + Op.RETURN(0, 32),
+            False,
+            id="copies_without_create",
+        ),
+    ],
+)
+def test_may_run_selfdestruct_from_calldata(
+    factory_code: Bytecode, expected: bool
+) -> None:
+    """Calldata counts as init code only for a contract creating from it."""
+    factory = Address(0x1000)
+    pre = Alloc({factory: Account(code=factory_code)})
+    tx = Transaction(to=factory, data=SELFDESTRUCT_INITCODE)
+    assert may_run_selfdestruct(tx, pre) is expected
+
+
+def test_frame_transaction_variant_skips_selfdestruct() -> None:
+    """A test whose contract runs `SELFDESTRUCT` gets no frame variant."""
+    contract = Address(0x1000)
+    test = StateTest(
+        fork=Bogota,
+        pre=Alloc({contract: Account(code=Op.SELFDESTRUCT(Op.ADDRESS))}),
+        post=Alloc(),
+        tx=Transaction(to=contract),
+    )
+    with pytest.raises(pytest.skip.Exception, match="SELFDESTRUCT"):
+        convert_to_frame_transaction_variant(test)
