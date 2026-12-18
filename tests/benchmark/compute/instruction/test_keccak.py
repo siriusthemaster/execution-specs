@@ -3,6 +3,7 @@ Benchmark keccak instructions.
 
 Supported Opcodes:
 - KECCAK256
+- KECCAKF1600
 """
 
 import math
@@ -112,5 +113,23 @@ def test_keccak(
         target_opcode=Op.SHA3,
         code_generator=JumpLoopGenerator(
             attack_block=Op.MSTORE(Op.PUSH0, Op.SHA3(Op.PUSH0, msg_size)),
+        ),
+    )
+
+
+@pytest.mark.repricing
+@pytest.mark.valid_from("Bogota")
+def test_keccak_f1600(benchmark_test: BenchmarkTestFiller) -> None:
+    """
+    Benchmark KECCAKF1600 permuting the 200-byte state at offset zero.
+
+    Every call is one Keccak-f[1600] permutation, and memory is expanded only
+    by the first, so this is the most permutations a block can buy with the
+    opcode. Compare `test_keccak_max_permutations` for KECCAK256.
+    """
+    benchmark_test(
+        target_opcode=Op.KECCAKF1600,
+        code_generator=JumpLoopGenerator(
+            attack_block=Op.KECCAKF1600(Op.PUSH0),
         ),
     )
