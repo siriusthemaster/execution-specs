@@ -410,6 +410,19 @@ def test_may_run_selfdestruct_deterministic_factory_salt(
         pytest.param(bytes([0x40, 0xFF]), False, id="underflow_first"),
         pytest.param(bytes([0x5F, 0x40, 0xFF]), True, id="enough_stack"),
         pytest.param(bytes([0x5B, 0x40, 0xFF]), True, id="behind_jumpdest"),
+        pytest.param(bytes([0xFF]), False, id="selfdestruct_underflows"),
+        pytest.param(
+            bytes([0x5F, 0x5F, 0x57, 0x40, 0xFF]), True, id="after_jumpi"
+        ),
+        pytest.param(bytes([0x0C, 0x40, 0xFF]), True, id="after_undefined"),
+        pytest.param(
+            bytes([0x00, 0x40, 0x5B, 0xFF]),
+            True,
+            id="dead_underflow_then_jumpdest",
+        ),
+        pytest.param(
+            bytes([0x5F, 0x00, 0x5F, 0xFF]), False, id="dead_after_stop"
+        ),
     ],
 )
 def test_may_run_selfdestruct_straight_line_underflow(
@@ -417,8 +430,9 @@ def test_may_run_selfdestruct_straight_line_underflow(
 ) -> None:
     """
     Treat code after a stack underflow in the straight-line start of the
-    code as unreachable, but not code behind a `JUMPDEST`, whose stack
-    height is not known.
+    code as unreachable, including the instruction that underflows. Stop
+    tracking the stack height at a `JUMPDEST`, a `JUMPI` or an undefined
+    opcode, and keep dead code dead without checking it for underflow.
     """
     pre = Alloc({Address(0x1000): Account(code=code)})
     tx = Transaction(to=Address(0x1000))
