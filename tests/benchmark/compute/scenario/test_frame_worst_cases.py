@@ -834,3 +834,93 @@ def test_signature_hash_claims(
         expected_opcode_count=copies
         * looped_opcode_count(Op.HASCLAIM, attack, frame_gas, fork),
     )
+
+
+@pytest.mark.repricing
+def test_longest_claim_misses(
+    benchmark_test: BenchmarkTestFiller,
+    pre: Alloc,
+    fork: Fork,
+    gas_benchmark_value: int,
+    tx_gas_limit: int,
+) -> None:
+    """
+    Fill a block with `HASCLAIM` of a 130-byte claim that no proof frame
+    proves, while the transaction carries as many proof frames as it may.
+
+    Every proof frame but the sender's proves one 130-byte claim under
+    one contract verifier, and the claim tested differs from it only in
+    its last byte, so each call matches the verifier and compares the
+    claim in full with every proof frame before it finds no match.
+    """
+    sender = pre.fund_eoa()
+    verifier = pre.deploy_contract(code=Op.STOP)
+    proven_msg = LONGEST_CLAIM_FIELD[:-1] + b"\x02"
+    # The sender's proof, the verify frame and the reading frame take
+    # three of the frames.
+    contract_proofs = [
+        Frame.proof(
+            key=LONGEST_CLAIM_FIELD,
+            msg=proven_msg,
+            proof=b"",
+            target=verifier,
+            gas_limit=10_000,
+        )
+        for _ in range(Spec.MAX_FRAMES - 3)
+    ]
+    claim_code, length, memory_size = write_claim(
+        LONGEST_CLAIM_FIELD, LONGEST_CLAIM_FIELD
+    )
+    attack = Op.POP(
+        Op.HASCLAIM(
+            verifier,
+            0,
+            length,
+            data_size=length,
+            old_memory_size=memory_size,
+            new_memory_size=memory_size,
+        )
+    )
+    reader = ExtCallGenerator(
+        setup=claim_code, attack_block=attack
+    ).deploy_contracts(pre=pre, fork=fork)
+
+    def frames(frame_gas: int) -> List[Frame]:
+        return [
+            Frame.proof(sender),
+            *contract_proofs,
+            Frame.verify(),
+            Frame.default(
+                target=reader,
+                gas_limit=frame_gas,
+                state_gas_limit=0,
+                outcome=FrameOutcome.HALT,
+            ),
+        ]
+
+    # Only the frame budget grows, so one probe large enough for the
+    # execution dimension to bind measures the fixed overhead.
+    payload_gas = even_transaction_gas(gas_benchmark_value, tx_gas_limit)
+    probe_gas = payload_gas // 2
+    probe = Transaction(
+        sender=sender,
+        nonce=0,
+        frames=frames(probe_gas),
+    ).resolve_frames(fork, pin_total_gas=False)
+    overhead = probe.frame_settlement(fork).execution_gas - probe_gas
+    frame_gas = payload_gas - overhead
+    if frame_gas <= 0:
+        pytest.skip("the proof frames alone exceed the benchmark gas value")
+    copies = gas_benchmark_value // payload_gas
+
+    benchmark_test(
+        pre=pre,
+        target_opcode=Op.HASCLAIM,
+        tx=Transaction(
+            sender=sender,
+            nonce=0,
+            frames=frames(frame_gas),
+        ),
+        expected_opcode_count=copies
+        * looped_opcode_count(Op.HASCLAIM, attack, frame_gas, fork),
+    )
